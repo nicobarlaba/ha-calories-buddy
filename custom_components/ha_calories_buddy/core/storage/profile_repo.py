@@ -1,8 +1,7 @@
-"""Person profile, biometric snapshot, and two-tier preference repository."""
+"""Person profile, biometric snapshot, and adaptive TDEE state repository."""
 
 from __future__ import annotations
 
-import uuid
 from datetime import UTC, date, datetime, timedelta
 
 import aiosqlite
@@ -11,16 +10,12 @@ from custom_components.ha_calories_buddy.core.models import (
     AdaptiveState,
     BiometricSnapshot,
     PersonProfile,
-    PreferenceEntry,
-    PreferenceScope,
-    PreferenceStance,
 )
 from custom_components.ha_calories_buddy.core.storage.database import Database
-from custom_components.ha_calories_buddy.core.storage.seeder import normalize_text
 
 
 class ProfileRepository:
-    """Repository for person profiles, biometric history, and preferences."""
+    """Repository for person profiles, biometric history, and adaptive TDEE state."""
 
     def __init__(self, db: Database) -> None:
         self._db = db
@@ -346,88 +341,6 @@ class ProfileRepository:
         )
         return [self._row_to_snapshot(row) for row in rows]
 
-    async def upsert_preference(self, pref: PreferenceEntry) -> PreferenceEntry:
-        """Insert or update a global or person preference entry."""
-        now = datetime.now(UTC).isoformat()
-        pid = None if pref.scope == PreferenceScope.GLOBAL else pref.person_id
-        if pref.scope == PreferenceScope.PERSON and not pid:
-            raise ValueError("person_id is required when scope is 'person'")
-
-        norm_target = normalize_text(pref.target_value)
-        async with self._db.transaction() as conn:
-            if pid is None:
-                await conn.execute(
-                    """
-                    DELETE FROM person_preferences
-                    WHERE scope = 'global' AND person_id IS NULL
-                      AND target_type = ? AND lower(target_value) = ?
-                    """,
-                    (pref.target_type, norm_target),
-                )
-            else:
-                await conn.execute(
-                    """
-                    DELETE FROM person_preferences
-                    WHERE scope = 'person' AND person_id = ?
-                      AND target_type = ? AND lower(target_value) = ?
-                    """,
-                    (pid, pref.target_type, norm_target),
-                )
-
-            await conn.execute(
-                """
-                INSERT INTO person_preferences (
-                    pref_id, person_id, scope, target_type, target_value,
-                    stance, notes, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    pref.pref_id or str(uuid.uuid4()),
-                    pid,
-                    pref.scope.value,
-                    pref.target_type,
-                    pref.target_value,
-                    pref.stance.value,
-                    pref.notes,
-                    now,
-                ),
-            )
-        return pref
-
-    async def delete_preference(self, pref_id: str) -> bool:
-        """Delete a preference entry by ID."""
-        async with self._db.transaction() as conn:
-            cursor = await conn.execute(
-                "DELETE FROM person_preferences WHERE pref_id = ?",
-                (pref_id,),
-            )
-            return bool(cursor.rowcount > 0)
-
-    async def get_effective_preferences(
-        self, person_id: str
-    ) -> list[PreferenceEntry]:
-        """Merge global household preferences with strict per-person overrides."""
-        global_rows = await self._db.fetch_all(
-            "SELECT * FROM person_preferences WHERE scope = 'global'"
-        )
-        person_rows = await self._db.fetch_all(
-            "SELECT * FROM person_preferences WHERE scope = 'person' AND person_id = ?",
-            (person_id,),
-        )
-
-        merged: dict[tuple[str, str], PreferenceEntry] = {}
-        for row in global_rows:
-            entry = self._row_to_preference(row)
-            key = (entry.target_type, normalize_text(entry.target_value))
-            merged[key] = entry
-
-        for row in person_rows:
-            entry = self._row_to_preference(row)
-            key = (entry.target_type, normalize_text(entry.target_value))
-            merged[key] = entry
-
-        return list(merged.values())
-
     @staticmethod
     def _row_to_snapshot(row: aiosqlite.Row) -> BiometricSnapshot:
         keys = row.keys()
@@ -480,17 +393,4 @@ class ProfileRepository:
                 and row["wearable_multiplier_used"] is not None
                 else None
             ),
-        )
-
-    @staticmethod
-    def _row_to_preference(row: aiosqlite.Row) -> PreferenceEntry:
-        return PreferenceEntry(
-            pref_id=row["pref_id"],
-            person_id=row["person_id"],
-            scope=PreferenceScope(row["scope"]),
-            target_type=row["target_type"],
-            target_value=row["target_value"],
-            stance=PreferenceStance(row["stance"]),
-            notes=row["notes"],
-            updated_at=datetime.fromisoformat(row["updated_at"]),
         )

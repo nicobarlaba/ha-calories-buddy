@@ -37,12 +37,137 @@ async def _column_exists(
 
 
 def _split_sql_statements(sql_script: str) -> list[str]:
-    """Strip SQL line comments and split semicolon-delimited DDL statements."""
-    clean_lines = [
-        line for line in sql_script.splitlines() if not line.lstrip().startswith("--")
-    ]
-    cleaned = "\n".join(clean_lines)
-    return [stmt.strip() for stmt in cleaned.split(";") if stmt.strip()]
+    """Split a SQL script into individual statements, preserving triggers and strings.
+
+    Handles single-quoted strings (with '' escapes), double-quoted and backtick
+    identifiers, -- line comments, /* */ block comments, and CREATE TRIGGER ...
+    BEGIN ...; END; blocks without splitting on semicolons inside trigger bodies.
+    """
+    statements: list[str] = []
+    buf: list[str] = []
+    leading_words: list[str] = []
+    is_trigger = False
+    block_depth = 0
+    prev_non_ws = ""
+
+    i = 0
+    length = len(sql_script)
+    while i < length:
+        ch = sql_script[i]
+
+        # Single-quoted string literal ('...' with '' escape)
+        if ch == "'":
+            buf.append(ch)
+            i += 1
+            while i < length:
+                c = sql_script[i]
+                buf.append(c)
+                i += 1
+                if c == "'":
+                    if i < length and sql_script[i] == "'":
+                        buf.append(sql_script[i])
+                        i += 1
+                    else:
+                        break
+            prev_non_ws = "'"
+            continue
+
+        # Double-quoted or backtick identifier
+        if ch in ('"', "`"):
+            quote_char = ch
+            buf.append(ch)
+            i += 1
+            while i < length:
+                c = sql_script[i]
+                buf.append(c)
+                i += 1
+                if c == quote_char:
+                    if i < length and sql_script[i] == quote_char:
+                        buf.append(sql_script[i])
+                        i += 1
+                    else:
+                        break
+            prev_non_ws = quote_char
+            continue
+
+        # Line comment (-- ... \n)
+        if ch == "-" and i + 1 < length and sql_script[i + 1] == "-":
+            i += 2
+            while i < length and sql_script[i] != "\n":
+                i += 1
+            if i < length and sql_script[i] == "\n":
+                buf.append("\n")
+                i += 1
+            continue
+
+        # Block comment (/* ... */)
+        if ch == "/" and i + 1 < length and sql_script[i + 1] == "*":
+            i += 2
+            while i + 1 < length and not (
+                sql_script[i] == "*" and sql_script[i + 1] == "/"
+            ):
+                i += 1
+            if i + 1 < length:
+                i += 2
+            else:
+                i = length
+            buf.append(" ")
+            continue
+
+        # Unquoted keyword / identifier
+        if ch.isalpha() or ch == "_":
+            start = i
+            i += 1
+            while i < length and (sql_script[i].isalnum() or sql_script[i] == "_"):
+                i += 1
+            word = sql_script[start:i]
+            buf.append(word)
+            upper = word.upper()
+
+            if prev_non_ws != ".":
+                if len(leading_words) < 3:
+                    leading_words.append(upper)
+                    if leading_words == ["CREATE", "TRIGGER"] or (
+                        len(leading_words) == 3
+                        and leading_words[0] == "CREATE"
+                        and leading_words[1] in ("TEMP", "TEMPORARY")
+                        and leading_words[2] == "TRIGGER"
+                    ):
+                        is_trigger = True
+
+                if is_trigger:
+                    if upper == "BEGIN":
+                        block_depth += 1
+                    elif upper == "CASE" and block_depth > 0:
+                        block_depth += 1
+                    elif upper == "END" and block_depth > 0:
+                        block_depth -= 1
+
+            prev_non_ws = word[-1]
+            continue
+
+        # Statement terminator outside trigger BEGIN ... END block
+        if ch == ";" and block_depth == 0:
+            stmt = "".join(buf).strip()
+            if stmt:
+                statements.append(stmt)
+            buf = []
+            leading_words = []
+            is_trigger = False
+            block_depth = 0
+            prev_non_ws = ""
+            i += 1
+            continue
+
+        buf.append(ch)
+        if not ch.isspace():
+            prev_non_ws = ch
+        i += 1
+
+    tail = "".join(buf).strip()
+    if tail:
+        statements.append(tail)
+    return statements
 
 
 class Database:

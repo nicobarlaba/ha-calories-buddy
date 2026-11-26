@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 import aiosqlite
 
@@ -30,6 +33,62 @@ CATEGORY_GROUPS: dict[str, tuple[str, ...]] = {
     "fats": ("oil", "nuts"),
     "other": ("snack", "beverage", "other"),
 }
+
+_SQL_IN_CHUNK_SIZE = 450
+
+_UPSERT_GLOBAL_FOOD_SQL = """
+    INSERT INTO global_foods (
+        food_id, name, name_it, normalized_name, aliases_text,
+        brand, normalized_brand, barcode_ean, category,
+        preparation_state, kcal_per_100g, protein_per_100g,
+        carbs_per_100g, fat_per_100g, fiber_per_100g,
+        label_standard, yield_factor, source, verified,
+        atwater_warning, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(food_id) DO UPDATE SET
+        name = excluded.name,
+        name_it = COALESCE(excluded.name_it, global_foods.name_it),
+        normalized_name = excluded.normalized_name,
+        aliases_text = CASE
+            WHEN excluded.aliases_text = '' THEN global_foods.aliases_text
+            ELSE excluded.aliases_text
+        END,
+        brand = excluded.brand,
+        normalized_brand = excluded.normalized_brand,
+        barcode_ean = COALESCE(excluded.barcode_ean, global_foods.barcode_ean),
+        category = excluded.category,
+        preparation_state = excluded.preparation_state,
+        kcal_per_100g = excluded.kcal_per_100g,
+        protein_per_100g = excluded.protein_per_100g,
+        carbs_per_100g = excluded.carbs_per_100g,
+        fat_per_100g = excluded.fat_per_100g,
+        fiber_per_100g = excluded.fiber_per_100g,
+        label_standard = excluded.label_standard,
+        yield_factor = excluded.yield_factor,
+        source = excluded.source,
+        verified = excluded.verified,
+        atwater_warning = excluded.atwater_warning,
+        updated_at = excluded.updated_at
+"""
+
+_UPSERT_PORTION_SQL = """
+    INSERT INTO food_portions (portion_id, food_id, unit_name, grams, description)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(food_id, unit_name) DO UPDATE SET
+        grams = excluded.grams,
+        description = excluded.description
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedCandidate:
+    """Pre-normalized candidate metadata to avoid repeated normalization during scoring."""
+
+    food: EffectiveFood
+    names: tuple[str, ...]
+    name_tokens: tuple[frozenset[str], ...]
+    norm_brand: str
+    norm_alias: str
 
 
 class FoodRepository:
@@ -117,6 +176,55 @@ class FoodRepository:
         )
         return await self._hydrate_rows(rows, person_id)
 
+    async def get_effective_foods_by_ids(
+        self,
+        food_ids: Sequence[str],
+        person_id: str | None = None,
+    ) -> dict[str, EffectiveFood]:
+        """Batch-fetch effective foods (merged with person overrides) by food_id."""
+        unique_ids = list(dict.fromkeys(fid for fid in food_ids if fid))
+        if not unique_ids:
+            return {}
+
+        result: dict[str, EffectiveFood] = {}
+        for chunk in self._chunked(unique_ids, _SQL_IN_CHUNK_SIZE):
+            placeholders = ",".join("?" for _ in chunk)
+            rows = await self._db.fetch_all(
+                f"SELECT * FROM global_foods WHERE food_id IN ({placeholders})",
+                tuple(chunk),
+            )
+            hydrated = await self._hydrate_rows(rows, person_id)
+            for ef in hydrated:
+                result[ef.food_id] = ef
+        return result
+
+    async def list_catalog_hint_rows(self, limit: int = 400) -> list[dict[str, Any]]:
+        """Return lightweight SQL projection rows for planner prompt catalog hints."""
+        safe_limit = int(limit)
+        if safe_limit <= 0:
+            return []
+        rows = await self._db.fetch_all(
+            """
+            SELECT food_id, name, name_it, category, preparation_state, source, verified
+            FROM global_foods
+            ORDER BY verified DESC, (source = 'seed') DESC, name ASC
+            LIMIT ?
+            """,
+            (safe_limit,),
+        )
+        return [
+            {
+                "food_id": str(row["food_id"]),
+                "name": str(row["name"]),
+                "name_it": str(row["name_it"]) if row["name_it"] is not None else None,
+                "category": str(row["category"]),
+                "preparation_state": str(row["preparation_state"]),
+                "source": str(row["source"]),
+                "verified": bool(row["verified"]),
+            }
+            for row in rows
+        ]
+
     async def list_foods_paginated(
         self,
         person_id: str | None = None,
@@ -138,7 +246,7 @@ class FoodRepository:
             params: list[str | int] = []
             if categories:
                 placeholders = ",".join("?" for _ in categories)
-                where_sql = f"WHERE LOWER(category) IN ({placeholders})"
+                where_sql = f"WHERE category IN ({placeholders})"
                 params.extend(categories)
 
             count_row = await self._db.fetch_one(
@@ -165,10 +273,8 @@ class FoodRepository:
             query,
             person_id=person_id,
             limit=200,
+            categories=categories or None,
         )
-        if categories:
-            cat_set = set(categories)
-            matches = [m for m in matches if m.category.lower() in cat_set]
         total = len(matches)
         return matches[safe_offset : safe_offset + safe_limit], total
 
@@ -178,76 +284,100 @@ class FoodRepository:
         person_id: str | None = None,
         brand: str | None = None,
         limit: int = 20,
+        *,
+        categories: Sequence[str] | None = None,
     ) -> list[EffectiveFood]:
-        """Search foods across names, aliases, brands, and personal preferred aliases."""
+        """Search foods via FTS5 across names, aliases, brands, and personal preferred aliases."""
         norm_q = normalize_text(query)
         norm_brand = normalize_text(brand) if brand else ""
-        if not norm_q and not norm_brand:
-            return await self.list_foods(person_id=person_id, limit=limit)
-
-        tokens = [t for t in norm_q.split() if len(t) >= 2] or [norm_q]
-        like_clauses: list[str] = []
-        params: list[str | int] = []
-
-        for tok in tokens[:5]:
-            pattern = f"%{tok}%"
-            like_clauses.append(
-                "(gf.normalized_name LIKE ? OR gf.aliases_text LIKE ? OR "
-                "LOWER(COALESCE(gf.name_it, '')) LIKE ? OR "
-                "COALESCE(gf.normalized_brand, '') LIKE ? OR "
-                "COALESCE(pfo.preferred_alias, '') LIKE ?)"
-            )
-            params.extend([pattern, pattern, pattern, pattern, pattern])
-
-        where_sql = " AND ".join(like_clauses)
-        if person_id:
-            sql = f"""
-                SELECT gf.* FROM global_foods gf
-                LEFT JOIN person_food_overrides pfo
-                    ON gf.food_id = pfo.food_id AND pfo.person_id = ?
-                WHERE {where_sql}
-                LIMIT 100
-            """
-            query_params: list[str | int] = [person_id, *params]
-        else:
-            sql = f"""
-                SELECT gf.* FROM global_foods gf
-                LEFT JOIN person_food_overrides pfo ON 1 = 0
-                WHERE {where_sql}
-                LIMIT 100
-            """
-            query_params = params
-
-        rows = await self._db.fetch_all(sql, tuple(query_params))
-
-        # Also try OR-matching if AND produced zero hits (e.g. extra descriptive words)
-        if not rows and len(tokens) > 1:
-            or_clauses = " OR ".join(like_clauses)
-            if person_id:
-                or_sql = f"""
-                    SELECT DISTINCT gf.* FROM global_foods gf
-                    LEFT JOIN person_food_overrides pfo
-                        ON gf.food_id = pfo.food_id AND pfo.person_id = ?
-                    WHERE {or_clauses}
-                    LIMIT 100
-                """
-                rows = await self._db.fetch_all(or_sql, tuple([person_id, *params]))
-            else:
-                or_sql = f"""
-                    SELECT DISTINCT gf.* FROM global_foods gf
-                    LEFT JOIN person_food_overrides pfo ON 1 = 0
-                    WHERE {or_clauses}
-                    LIMIT 100
-                """
-                rows = await self._db.fetch_all(or_sql, tuple(params))
-
-        candidates = await self._hydrate_rows(rows, person_id)
-        scored = sorted(
-            candidates,
-            key=lambda ef: self._score_candidate(ef, norm_q, norm_brand),
-            reverse=True,
+        norm_categories = (
+            tuple(dict.fromkeys(c.strip().lower() for c in categories if c and c.strip()))
+            if categories
+            else ()
         )
-        return scored[:limit]
+        safe_limit = max(1, int(limit))
+
+        if not norm_q and not norm_brand:
+            if not norm_categories:
+                return await self.list_foods(person_id=person_id, limit=safe_limit)
+            placeholders = ",".join("?" for _ in norm_categories)
+            rows = await self._db.fetch_all(
+                f"""
+                SELECT * FROM global_foods
+                WHERE category IN ({placeholders})
+                ORDER BY verified DESC, name ASC
+                LIMIT ?
+                """,
+                tuple([*norm_categories, safe_limit]),
+            )
+            return await self._hydrate_rows(rows, person_id)
+
+        search_source = norm_q or norm_brand
+        tokens = self._extract_search_tokens(search_source)
+        fts_terms = self._build_fts_terms(tokens)
+        sql_limit = max(safe_limit, 100)
+
+        fts_rows: list[aiosqlite.Row] = []
+        if fts_terms:
+            fts_rows = await self._fts_query_rows(
+                " AND ".join(fts_terms), norm_categories, sql_limit
+            )
+            if not fts_rows and len(fts_terms) > 1:
+                fts_rows = await self._fts_query_rows(
+                    " OR ".join(fts_terms), norm_categories, sql_limit
+                )
+
+            if norm_q and norm_brand:
+                brand_terms = self._build_fts_terms(
+                    self._extract_search_tokens(norm_brand)
+                )
+                if brand_terms:
+                    combined_terms = list(dict.fromkeys([*fts_terms, *brand_terms]))[:8]
+                    branded_rows = await self._fts_query_rows(
+                        " AND ".join(combined_terms), norm_categories, sql_limit
+                    )
+                    if branded_rows:
+                        fts_rows = [*fts_rows, *branded_rows]
+
+        override_rows: list[aiosqlite.Row] = []
+        if person_id and tokens:
+            override_rows = await self._search_person_override_rows(
+                person_id, tokens, norm_categories
+            )
+
+        rows_by_id: dict[str, aiosqlite.Row] = {}
+        for row in fts_rows:
+            rows_by_id.setdefault(str(row["food_id"]), row)
+        for row in override_rows:
+            rows_by_id.setdefault(str(row["food_id"]), row)
+
+        # Safe substring LIKE fallback if FTS5 prefix terms and personal aliases found nothing
+        if not rows_by_id and tokens:
+            fallback_rows = await self._like_fallback_rows(
+                tokens, norm_categories, sql_limit
+            )
+            for row in fallback_rows:
+                rows_by_id.setdefault(str(row["food_id"]), row)
+
+        if not rows_by_id:
+            return []
+
+        candidates = await self._hydrate_rows(list(rows_by_id.values()), person_id)
+        q_tokens = frozenset(norm_q.split())
+        scored_pairs = [
+            (
+                self._score_prepared(
+                    self._prepare_candidate(ef),
+                    norm_q,
+                    q_tokens,
+                    norm_brand,
+                ),
+                ef,
+            )
+            for ef in candidates
+        ]
+        scored_pairs.sort(key=lambda pair: pair[0], reverse=True)
+        return [ef for _, ef in scored_pairs[:safe_limit]]
 
     async def find_best_match(
         self,
@@ -263,127 +393,207 @@ class FoodRepository:
             return None
 
         norm_q = normalize_text(name)
+        q_tokens = frozenset(norm_q.split())
         norm_brand = normalize_text(brand) if brand else ""
 
-        filtered = candidates
+        prepared = [self._prepare_candidate(c) for c in candidates]
         if strict_brand and norm_brand:
-            filtered = [
-                c
-                for c in candidates
-                if self._matches_brand(c, norm_brand)
+            prepared = [
+                p for p in prepared if self._prepared_matches_brand(p, norm_brand)
             ]
-            if not filtered:
+            if not prepared:
                 return None
 
-        best = max(
-            filtered,
-            key=lambda ef: self._score_candidate(
-                ef, norm_q, norm_brand, preferred_state=preferred_state
-            ),
-        )
-        lexical = self._lexical_score(best, norm_q)
+        best_food: EffectiveFood | None = None
+        best_score = float("-inf")
+        best_lexical = 0.0
+        for prep in prepared:
+            lexical = self._prepared_lexical_score(prep, norm_q, q_tokens)
+            total = self._score_prepared(
+                prep,
+                norm_q,
+                q_tokens,
+                norm_brand,
+                preferred_state=preferred_state,
+                lexical_override=lexical,
+            )
+            if total > best_score:
+                best_score = total
+                best_lexical = lexical
+                best_food = prep.food
+
         # Require at least 50% lexical overlap (20.0+ out of 40.0+) to avoid false matches
-        if norm_q and lexical < 20.0:
+        if best_food is None or (norm_q and best_lexical < 20.0):
             return None
-        return best
+        return best_food
 
     async def upsert_global_food(
         self, food: FoodItem, *, replace_portions: bool = False
     ) -> FoodItem:
         """Insert or update a food item and its standard portions in the Global Vault."""
+        saved = await self.upsert_global_foods_batch(
+            [food], replace_portions=replace_portions
+        )
+        return saved[0] if saved else food
+
+    async def upsert_global_foods_batch(
+        self,
+        foods: Sequence[FoodItem],
+        *,
+        replace_portions: bool = False,
+    ) -> list[FoodItem]:
+        """Insert or update multiple global foods atomically in a single transaction.
+
+        Handles barcode_ean UNIQUE conflicts safely by updating the existing
+        barcode owner when an incoming food_id is new, or clearing the
+        conflicting barcode when both food_ids already exist.
+        """
+        if not foods:
+            return []
+
         now = datetime.now(UTC).isoformat()
-        norm_name = normalize_text(food.name)
-        norm_brand = normalize_text(food.brand) if food.brand else None
-        aliases_norm = [normalize_text(a) for a in food.aliases]
-        aliases_text = "|".join(dict.fromkeys(a for a in aliases_norm if a))
-
-        async with self._db.transaction() as conn:
-            await conn.execute(
-                """
-                INSERT INTO global_foods (
-                    food_id, name, name_it, normalized_name, aliases_text,
-                    brand, normalized_brand, barcode_ean, category,
-                    preparation_state, kcal_per_100g, protein_per_100g,
-                    carbs_per_100g, fat_per_100g, fiber_per_100g,
-                    label_standard, yield_factor, source, verified,
-                    atwater_warning, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(food_id) DO UPDATE SET
-                    name = excluded.name,
-                    name_it = COALESCE(excluded.name_it, global_foods.name_it),
-                    normalized_name = excluded.normalized_name,
-                    aliases_text = CASE
-                        WHEN excluded.aliases_text = '' THEN global_foods.aliases_text
-                        ELSE excluded.aliases_text
-                    END,
-                    brand = excluded.brand,
-                    normalized_brand = excluded.normalized_brand,
-                    barcode_ean = COALESCE(excluded.barcode_ean, global_foods.barcode_ean),
-                    category = excluded.category,
-                    preparation_state = excluded.preparation_state,
-                    kcal_per_100g = excluded.kcal_per_100g,
-                    protein_per_100g = excluded.protein_per_100g,
-                    carbs_per_100g = excluded.carbs_per_100g,
-                    fat_per_100g = excluded.fat_per_100g,
-                    fiber_per_100g = excluded.fiber_per_100g,
-                    label_standard = excluded.label_standard,
-                    yield_factor = excluded.yield_factor,
-                    source = excluded.source,
-                    verified = excluded.verified,
-                    atwater_warning = excluded.atwater_warning,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    food.food_id,
-                    food.name,
-                    food.name_it,
-                    norm_name,
-                    aliases_text,
-                    food.brand,
-                    norm_brand,
-                    food.barcode_ean,
-                    food.category,
-                    food.preparation_state.value,
-                    food.macros_per_100g.kcal,
-                    food.macros_per_100g.protein_g,
-                    food.macros_per_100g.carbs_g,
-                    food.macros_per_100g.fat_g,
-                    food.macros_per_100g.fiber_g,
-                    food.label_standard.value,
-                    food.yield_factor,
-                    food.source.value,
-                    1 if food.verified else 0,
-                    1 if food.atwater_warning else 0,
-                    now,
-                ),
+        incoming_ids = list(dict.fromkeys(f.food_id for f in foods))
+        incoming_barcodes = list(
+            dict.fromkeys(
+                cleaned
+                for f in foods
+                if f.barcode_ean and (cleaned := f.barcode_ean.strip())
             )
+        )
 
-            if replace_portions:
-                await conn.execute(
-                    "DELETE FROM food_portions WHERE food_id = ?",
-                    (food.food_id,),
+        resolved_ids: list[str] = []
+        async with self._db.transaction() as conn:
+            existing_ids: set[str] = set()
+            id_to_barcode: dict[str, str] = {}
+            for chunk in self._chunked(incoming_ids, _SQL_IN_CHUNK_SIZE):
+                placeholders = ",".join("?" for _ in chunk)
+                async with conn.execute(
+                    f"SELECT food_id, barcode_ean FROM global_foods WHERE food_id IN ({placeholders})",
+                    tuple(chunk),
+                ) as cursor:
+                    for row in await cursor.fetchall():
+                        fid = str(row["food_id"])
+                        existing_ids.add(fid)
+                        if row["barcode_ean"]:
+                            id_to_barcode[fid] = str(row["barcode_ean"])
+
+            barcode_owners: dict[str, str] = {}
+            for chunk in self._chunked(incoming_barcodes, _SQL_IN_CHUNK_SIZE):
+                placeholders = ",".join("?" for _ in chunk)
+                async with conn.execute(
+                    f"SELECT food_id, barcode_ean FROM global_foods WHERE barcode_ean IN ({placeholders})",
+                    tuple(chunk),
+                ) as cursor:
+                    for row in await cursor.fetchall():
+                        if row["barcode_ean"]:
+                            bc = str(row["barcode_ean"])
+                            fid = str(row["food_id"])
+                            barcode_owners[bc] = fid
+                            existing_ids.add(fid)
+                            id_to_barcode[fid] = bc
+
+            food_rows: list[tuple[Any, ...]] = []
+            portion_rows: list[tuple[str, str, str, float, str]] = []
+            replace_target_ids: list[str] = []
+
+            for food in foods:
+                clean_barcode = (
+                    food.barcode_ean.strip()
+                    if food.barcode_ean and food.barcode_ean.strip()
+                    else None
                 )
+                target_food_id = food.food_id
+                barcode_to_store = clean_barcode
 
-            for portion in food.portions:
-                await conn.execute(
-                    """
-                    INSERT INTO food_portions (portion_id, food_id, unit_name, grams, description)
-                    VALUES (?, ?, ?, ?, ?)
-                    ON CONFLICT(food_id, unit_name) DO UPDATE SET
-                        grams = excluded.grams,
-                        description = excluded.description
-                    """,
+                if clean_barcode is not None:
+                    owner_id = barcode_owners.get(clean_barcode)
+                    if owner_id is not None and owner_id != target_food_id:
+                        if target_food_id not in existing_ids:
+                            # Reuse existing barcode owner to avoid UNIQUE IntegrityError
+                            target_food_id = owner_id
+                        else:
+                            # Both IDs already exist separately: keep owner's barcode
+                            barcode_to_store = None
+
+                existing_ids.add(target_food_id)
+                if barcode_to_store is not None:
+                    prev_bc = id_to_barcode.get(target_food_id)
+                    if prev_bc and prev_bc != barcode_to_store:
+                        if barcode_owners.get(prev_bc) == target_food_id:
+                            del barcode_owners[prev_bc]
+                    barcode_owners[barcode_to_store] = target_food_id
+                    id_to_barcode[target_food_id] = barcode_to_store
+
+                resolved_ids.append(target_food_id)
+                if replace_portions:
+                    replace_target_ids.append(target_food_id)
+
+                norm_name = normalize_text(food.name)
+                norm_brand = normalize_text(food.brand) if food.brand else None
+                aliases_norm = [normalize_text(a) for a in food.aliases]
+                aliases_text = "|".join(dict.fromkeys(a for a in aliases_norm if a))
+                clean_category = (food.category or "other").strip().lower() or "other"
+
+                food_rows.append(
                     (
-                        portion.portion_id or str(uuid.uuid4()),
-                        food.food_id,
-                        portion.unit_name.lower(),
-                        portion.grams,
-                        portion.description,
-                    ),
+                        target_food_id,
+                        food.name,
+                        food.name_it,
+                        norm_name,
+                        aliases_text,
+                        food.brand,
+                        norm_brand,
+                        barcode_to_store,
+                        clean_category,
+                        food.preparation_state.value,
+                        food.macros_per_100g.kcal,
+                        food.macros_per_100g.protein_g,
+                        food.macros_per_100g.carbs_g,
+                        food.macros_per_100g.fat_g,
+                        food.macros_per_100g.fiber_g,
+                        food.label_standard.value,
+                        food.yield_factor,
+                        food.source.value,
+                        1 if food.verified else 0,
+                        1 if food.atwater_warning else 0,
+                        now,
+                    )
                 )
 
-        saved = await self.get_by_id(food.food_id)
-        return saved or food
+                remapped = target_food_id != food.food_id
+                for portion in food.portions:
+                    portion_id = (
+                        str(uuid.uuid4())
+                        if remapped or not portion.portion_id
+                        else portion.portion_id
+                    )
+                    portion_rows.append(
+                        (
+                            portion_id,
+                            target_food_id,
+                            portion.unit_name.lower(),
+                            portion.grams,
+                            portion.description,
+                        )
+                    )
+
+            await conn.executemany(_UPSERT_GLOBAL_FOOD_SQL, food_rows)
+
+            if replace_portions and replace_target_ids:
+                unique_replace = list(dict.fromkeys(replace_target_ids))
+                for chunk in self._chunked(unique_replace, _SQL_IN_CHUNK_SIZE):
+                    placeholders = ",".join("?" for _ in chunk)
+                    await conn.execute(
+                        f"DELETE FROM food_portions WHERE food_id IN ({placeholders})",
+                        tuple(chunk),
+                    )
+
+            if portion_rows:
+                await conn.executemany(_UPSERT_PORTION_SQL, portion_rows)
+
+        unique_resolved = list(dict.fromkeys(resolved_ids))
+        saved_by_id = await self._get_foods_by_ids(unique_resolved)
+        return [saved_by_id[fid] for fid in unique_resolved if fid in saved_by_id]
 
     async def delete_global_food(self, food_id: str) -> bool:
         """Delete a food from the Global Vault (historical meal logs keep snapshots via ON DELETE SET NULL)."""
@@ -667,49 +877,254 @@ class FoodRepository:
         )
 
     @staticmethod
-    def _matches_brand(candidate: EffectiveFood, norm_brand: str) -> bool:
-        if candidate.brand and norm_brand in normalize_text(candidate.brand):
-            return True
-        if candidate.preferred_alias and norm_brand in normalize_text(candidate.preferred_alias):
-            return True
-        return norm_brand in candidate.normalized_name
+    def _chunked(items: Sequence[str], size: int) -> Iterator[Sequence[str]]:
+        for idx in range(0, len(items), size):
+            yield items[idx : idx + size]
 
     @staticmethod
-    def _lexical_score(candidate: EffectiveFood, norm_q: str) -> float:
+    def _extract_search_tokens(normalized_text: str) -> list[str]:
+        raw_tokens = normalized_text.split()
+        if not raw_tokens:
+            return []
+        tokens = [t for t in raw_tokens if len(t) >= 2 or t.isdigit()]
+        return tokens if tokens else raw_tokens
+
+    @staticmethod
+    def _build_fts_terms(tokens: Sequence[str]) -> list[str]:
+        terms: list[str] = []
+        for tok in tokens[:8]:
+            cleaned = tok.replace('"', "").strip()
+            if cleaned:
+                terms.append(f'"{cleaned}"*')
+        return terms
+
+    async def _fts_query_rows(
+        self,
+        fts_expr: str,
+        categories: tuple[str, ...],
+        sql_limit: int,
+    ) -> list[aiosqlite.Row]:
+        params: list[str | int] = [fts_expr]
+        cat_sql = ""
+        if categories:
+            placeholders = ",".join("?" for _ in categories)
+            cat_sql = f"AND gf.category IN ({placeholders})"
+            params.extend(categories)
+        params.append(sql_limit)
+        return await self._db.fetch_all(
+            f"""
+            SELECT gf.*
+            FROM global_foods_fts
+            JOIN global_foods gf ON gf.rowid = global_foods_fts.rowid
+            WHERE global_foods_fts MATCH ?
+              {cat_sql}
+            ORDER BY gf.verified DESC, bm25(global_foods_fts)
+            LIMIT ?
+            """,
+            tuple(params),
+        )
+
+    async def _search_person_override_rows(
+        self,
+        person_id: str,
+        tokens: Sequence[str],
+        categories: tuple[str, ...],
+    ) -> list[aiosqlite.Row]:
+        params: list[str] = [person_id]
+        cat_sql = ""
+        if categories:
+            placeholders = ",".join("?" for _ in categories)
+            cat_sql = f"AND gf.category IN ({placeholders})"
+            params.extend(categories)
+        rows = await self._db.fetch_all(
+            f"""
+            SELECT gf.*, pfo.preferred_alias AS _pfo_alias
+            FROM person_food_overrides pfo
+            JOIN global_foods gf ON gf.food_id = pfo.food_id
+            WHERE pfo.person_id = ?
+              AND pfo.preferred_alias IS NOT NULL
+              AND pfo.preferred_alias != ''
+              {cat_sql}
+            """,
+            tuple(params),
+        )
+        if not rows:
+            return []
+
+        and_matches: list[aiosqlite.Row] = []
+        or_matches: list[aiosqlite.Row] = []
+        for row in rows:
+            norm_alias = normalize_text(str(row["_pfo_alias"] or ""))
+            if not norm_alias:
+                continue
+            if all(tok in norm_alias for tok in tokens):
+                and_matches.append(row)
+            elif len(tokens) > 1 and any(tok in norm_alias for tok in tokens):
+                or_matches.append(row)
+        return and_matches if and_matches else or_matches
+
+    async def _like_fallback_rows(
+        self,
+        tokens: Sequence[str],
+        categories: tuple[str, ...],
+        sql_limit: int,
+    ) -> list[aiosqlite.Row]:
+        like_clauses: list[str] = []
+        like_params: list[str | int] = []
+        for tok in tokens[:5]:
+            pattern = f"%{tok}%"
+            like_clauses.append(
+                "(gf.normalized_name LIKE ? OR gf.aliases_text LIKE ? OR "
+                "LOWER(COALESCE(gf.name_it, '')) LIKE ? OR "
+                "COALESCE(gf.normalized_brand, '') LIKE ?)"
+            )
+            like_params.extend([pattern, pattern, pattern, pattern])
+
+        cat_sql = ""
+        cat_params: list[str | int] = []
+        if categories:
+            placeholders = ",".join("?" for _ in categories)
+            cat_sql = f"AND gf.category IN ({placeholders})"
+            cat_params.extend(categories)
+
+        and_where = " AND ".join(like_clauses)
+        rows = await self._db.fetch_all(
+            f"""
+            SELECT gf.*
+            FROM global_foods gf
+            WHERE ({and_where})
+              {cat_sql}
+            ORDER BY gf.verified DESC, gf.name ASC
+            LIMIT ?
+            """,
+            tuple([*like_params, *cat_params, sql_limit]),
+        )
+        if not rows and len(like_clauses) > 1:
+            or_where = " OR ".join(like_clauses)
+            rows = await self._db.fetch_all(
+                f"""
+                SELECT gf.*
+                FROM global_foods gf
+                WHERE ({or_where})
+                  {cat_sql}
+                ORDER BY gf.verified DESC, gf.name ASC
+                LIMIT ?
+                """,
+                tuple([*like_params, *cat_params, sql_limit]),
+            )
+        return rows
+
+    async def _get_foods_by_ids(self, food_ids: Sequence[str]) -> dict[str, FoodItem]:
+        if not food_ids:
+            return {}
+        result: dict[str, FoodItem] = {}
+        for chunk in self._chunked(food_ids, _SQL_IN_CHUNK_SIZE):
+            placeholders = ",".join("?" for _ in chunk)
+            rows = await self._db.fetch_all(
+                f"SELECT * FROM global_foods WHERE food_id IN ({placeholders})",
+                tuple(chunk),
+            )
+            if not rows:
+                continue
+            portion_rows = await self._db.fetch_all(
+                f"SELECT * FROM food_portions WHERE food_id IN ({placeholders})",
+                tuple(chunk),
+            )
+            portions_by_food: dict[str, list[FoodPortion]] = {}
+            for pr in portion_rows:
+                portions_by_food.setdefault(str(pr["food_id"]), []).append(
+                    FoodPortion(
+                        portion_id=pr["portion_id"],
+                        food_id=pr["food_id"],
+                        unit_name=pr["unit_name"],
+                        grams=float(pr["grams"]),
+                        description=pr["description"],
+                    )
+                )
+            for row in rows:
+                fid = str(row["food_id"])
+                result[fid] = self._row_to_food(row, portions_by_food.get(fid, []))
+        return result
+
+    @staticmethod
+    def _prepare_candidate(candidate: EffectiveFood) -> _PreparedCandidate:
+        norm_alias = (
+            normalize_text(candidate.preferred_alias)
+            if candidate.preferred_alias
+            else ""
+        )
+        norm_brand = normalize_text(candidate.brand) if candidate.brand else ""
+        names_list: list[str] = [candidate.normalized_name, *candidate.aliases]
+        if candidate.name_it:
+            names_list.append(normalize_text(candidate.name_it))
+        if norm_alias:
+            names_list.append(norm_alias)
+        names = tuple(n for n in names_list if n)
+        name_tokens = tuple(frozenset(n.split()) for n in names)
+        return _PreparedCandidate(
+            food=candidate,
+            names=names,
+            name_tokens=name_tokens,
+            norm_brand=norm_brand,
+            norm_alias=norm_alias,
+        )
+
+    @staticmethod
+    def _prepared_matches_brand(
+        prepared: _PreparedCandidate, norm_brand: str
+    ) -> bool:
+        if prepared.norm_brand and norm_brand in prepared.norm_brand:
+            return True
+        if prepared.norm_alias and norm_brand in prepared.norm_alias:
+            return True
+        return norm_brand in prepared.food.normalized_name
+
+    @staticmethod
+    def _prepared_lexical_score(
+        prepared: _PreparedCandidate,
+        norm_q: str,
+        q_tokens: frozenset[str],
+    ) -> float:
         if not norm_q:
             return 0.0
-        names_to_check = [candidate.normalized_name, *candidate.aliases]
-        if candidate.name_it:
-            names_to_check.append(normalize_text(candidate.name_it))
-        if candidate.preferred_alias:
-            names_to_check.append(normalize_text(candidate.preferred_alias))
-        if any(n == norm_q for n in names_to_check):
-            return 100.0
-        if any(n.startswith(norm_q) for n in names_to_check):
-            return 65.0
-        if any(norm_q in n for n in names_to_check):
-            return 45.0
-        q_tokens = set(norm_q.split())
+        for name in prepared.names:
+            if name == norm_q:
+                return 100.0
+        for name in prepared.names:
+            if name.startswith(norm_q):
+                return 65.0
+        for name in prepared.names:
+            if norm_q in name:
+                return 45.0
+        denom = max(len(q_tokens), 1)
         best_overlap = 0.0
-        for n in names_to_check:
-            n_tokens = set(n.split())
+        for n_tokens in prepared.name_tokens:
             if not n_tokens:
                 continue
-            overlap = len(q_tokens & n_tokens) / max(len(q_tokens), 1)
-            best_overlap = max(best_overlap, overlap)
+            overlap = len(q_tokens & n_tokens) / denom
+            if overlap > best_overlap:
+                best_overlap = overlap
         return best_overlap * 40.0
 
     @classmethod
-    def _score_candidate(
+    def _score_prepared(
         cls,
-        candidate: EffectiveFood,
+        prepared: _PreparedCandidate,
         norm_q: str,
+        q_tokens: frozenset[str],
         norm_brand: str,
         preferred_state: PreparationState | None = None,
+        *,
+        lexical_override: float | None = None,
     ) -> float:
-        score = cls._lexical_score(candidate, norm_q)
-        if norm_brand and cls._matches_brand(candidate, norm_brand):
+        score = (
+            lexical_override
+            if lexical_override is not None
+            else cls._prepared_lexical_score(prepared, norm_q, q_tokens)
+        )
+        if norm_brand and cls._prepared_matches_brand(prepared, norm_brand):
             score += 40.0
+        candidate = prepared.food
         if candidate.has_override:
             score += 15.0
         if candidate.verified:
@@ -723,3 +1138,29 @@ class FoodRepository:
             } == {PreparationState.RAW, PreparationState.COOKED}:
                 score -= 12.0
         return score
+
+    @classmethod
+    def _matches_brand(cls, candidate: EffectiveFood, norm_brand: str) -> bool:
+        return cls._prepared_matches_brand(cls._prepare_candidate(candidate), norm_brand)
+
+    @classmethod
+    def _lexical_score(cls, candidate: EffectiveFood, norm_q: str) -> float:
+        return cls._prepared_lexical_score(
+            cls._prepare_candidate(candidate), norm_q, frozenset(norm_q.split())
+        )
+
+    @classmethod
+    def _score_candidate(
+        cls,
+        candidate: EffectiveFood,
+        norm_q: str,
+        norm_brand: str,
+        preferred_state: PreparationState | None = None,
+    ) -> float:
+        return cls._score_prepared(
+            cls._prepare_candidate(candidate),
+            norm_q,
+            frozenset(norm_q.split()),
+            norm_brand,
+            preferred_state=preferred_state,
+        )

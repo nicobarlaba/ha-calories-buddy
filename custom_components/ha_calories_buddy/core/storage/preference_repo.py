@@ -70,6 +70,38 @@ class PreferenceRepository:
             )
         return [self._row_to_pref(row) for row in rows]
 
+    async def get_effective_preferences(
+        self, person_id: str
+    ) -> list[PreferenceEntry]:
+        """Merge global household preferences with person overrides (person wins on target)."""
+        rows = await self._db.fetch_all(
+            """
+            SELECT * FROM person_preferences
+            WHERE (scope = ? AND person_id IS NULL)
+               OR (scope = ? AND person_id = ?)
+            ORDER BY CASE WHEN scope = ? THEN 0 ELSE 1 END ASC, updated_at ASC
+            """,
+            (
+                PreferenceScope.GLOBAL.value,
+                PreferenceScope.PERSON.value,
+                person_id,
+                PreferenceScope.GLOBAL.value,
+            ),
+        )
+        merged: dict[tuple[str, str], PreferenceEntry] = {}
+        for row in rows:
+            entry = self._row_to_pref(row)
+            row_norm = (
+                str(row["normalized_target_value"])
+                if "normalized_target_value" in row.keys()
+                and row["normalized_target_value"]
+                else ""
+            )
+            norm_val = row_norm or normalize_text(entry.target_value) or entry.target_value.strip().lower()
+            key = (entry.target_type.lower(), norm_val)
+            merged[key] = entry
+        return list(merged.values())
+
     async def upsert_preference(
         self,
         *,
@@ -81,52 +113,84 @@ class PreferenceRepository:
         notes: str = "",
         pref_id: str | None = None,
     ) -> PreferenceEntry:
-        """Create or update a preference entry deduplicated by scope/person/target."""
+        """Create or update a preference atomically, deduplicated by normalized target."""
         target_owner = None if scope == PreferenceScope.GLOBAL else person_id
+        if scope == PreferenceScope.PERSON and not target_owner:
+            raise ValueError("person_id is required when scope is 'person'")
+
         clean_type = target_type.strip().lower()
         clean_value = target_value.strip()
-        norm_val = normalize_text(clean_value)
+        norm_val = normalize_text(clean_value) or clean_value.lower()
+        clean_notes = notes.strip()
+        owner_key = target_owner or ""
         now = datetime.now(UTC).isoformat()
 
-        existing = await self._find_matching_preference(
-            scope=scope,
-            person_id=target_owner,
-            target_type=clean_type,
-            norm_value=norm_val,
-        )
-        chosen_id = pref_id or (
-            existing.pref_id if existing else f"pref_{uuid.uuid4().hex[:12]}"
-        )
-
         async with self._db.transaction() as conn:
-            if existing is not None:
-                await conn.execute(
+            cursor = await conn.execute(
+                """
+                UPDATE person_preferences
+                SET target_type = ?, target_value = ?, stance = ?, notes = ?, updated_at = ?
+                WHERE scope = ?
+                  AND COALESCE(person_id, '') = ?
+                  AND LOWER(target_type) = ?
+                  AND normalized_target_value = ?
+                """,
+                (
+                    clean_type,
+                    clean_value,
+                    stance.value,
+                    clean_notes,
+                    now,
+                    scope.value,
+                    owner_key,
+                    clean_type,
+                    norm_val,
+                ),
+            )
+            if cursor.rowcount > 0:
+                async with conn.execute(
                     """
-                    UPDATE person_preferences
-                    SET target_value = ?, stance = ?, notes = ?, updated_at = ?
-                    WHERE pref_id = ?
+                    SELECT * FROM person_preferences
+                    WHERE scope = ?
+                      AND COALESCE(person_id, '') = ?
+                      AND LOWER(target_type) = ?
+                      AND normalized_target_value = ?
                     """,
-                    (clean_value, stance.value, notes.strip(), now, chosen_id),
-                )
-            else:
-                await conn.execute(
-                    """
-                    INSERT INTO person_preferences (
-                        pref_id, person_id, scope, target_type, target_value,
-                        stance, notes, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        chosen_id,
-                        target_owner,
-                        scope.value,
-                        clean_type,
-                        clean_value,
-                        stance.value,
-                        notes.strip(),
-                        now,
-                    ),
-                )
+                    (scope.value, owner_key, clean_type, norm_val),
+                ) as row_cursor:
+                    updated_row = await row_cursor.fetchone()
+                if updated_row is not None:
+                    return self._row_to_pref(updated_row)
+
+            chosen_id = pref_id or f"pref_{uuid.uuid4().hex[:12]}"
+            await conn.execute(
+                """
+                INSERT INTO person_preferences (
+                    pref_id, person_id, scope, target_type, target_value,
+                    normalized_target_value, stance, notes, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(pref_id) DO UPDATE SET
+                    person_id = excluded.person_id,
+                    scope = excluded.scope,
+                    target_type = excluded.target_type,
+                    target_value = excluded.target_value,
+                    normalized_target_value = excluded.normalized_target_value,
+                    stance = excluded.stance,
+                    notes = excluded.notes,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    chosen_id,
+                    target_owner,
+                    scope.value,
+                    clean_type,
+                    clean_value,
+                    norm_val,
+                    stance.value,
+                    clean_notes,
+                    now,
+                ),
+            )
 
         return PreferenceEntry(
             pref_id=chosen_id,
@@ -135,7 +199,7 @@ class PreferenceRepository:
             target_type=clean_type,
             target_value=clean_value,
             stance=stance,
-            notes=notes.strip(),
+            notes=clean_notes,
             updated_at=datetime.fromisoformat(now),
         )
 
@@ -225,27 +289,6 @@ class PreferenceRepository:
                 (feedback_id, person_id),
             )
             return bool(cursor.rowcount > 0)
-
-    async def _find_matching_preference(
-        self,
-        *,
-        scope: PreferenceScope,
-        person_id: str | None,
-        target_type: str,
-        norm_value: str,
-    ) -> PreferenceEntry | None:
-        existing = await self.list_preferences(
-            person_id=person_id if scope == PreferenceScope.PERSON else None,
-            include_global=(scope == PreferenceScope.GLOBAL),
-        )
-        for pref in existing:
-            if (
-                pref.scope == scope
-                and pref.target_type.lower() == target_type
-                and normalize_text(pref.target_value) == norm_value
-            ):
-                return pref
-        return None
 
     @staticmethod
     def _row_to_pref(row: aiosqlite.Row) -> PreferenceEntry:
