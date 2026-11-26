@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from typing import Any
 
 import probatio as vol
@@ -109,10 +110,73 @@ DEFAULT_BASE_URLS_BY_PROVIDER: dict[str, str] = {
     LLM_PROVIDER_OPENAI_COMPAT: "http://localhost:1234/v1",
 }
 
+_CLEARED_LLM_KEYS_BY_PROVIDER: dict[str, tuple[str, ...]] = {
+    LLM_PROVIDER_NONE: (
+        CONF_LLM_API_KEY,
+        CONF_LLM_BASE_URL,
+        CONF_LLM_MODEL,
+        CONF_AI_TASK_ENTITY,
+        CONF_LLM_TIMEOUT_S,
+    ),
+    LLM_PROVIDER_HA_AI_TASK: (
+        CONF_LLM_API_KEY,
+        CONF_LLM_BASE_URL,
+        CONF_LLM_MODEL,
+    ),
+    LLM_PROVIDER_OLLAMA: (
+        CONF_LLM_API_KEY,
+        CONF_AI_TASK_ENTITY,
+    ),
+    LLM_PROVIDER_OPENAI: (
+        CONF_LLM_BASE_URL,
+        CONF_AI_TASK_ENTITY,
+    ),
+    LLM_PROVIDER_ANTHROPIC: (
+        CONF_LLM_BASE_URL,
+        CONF_AI_TASK_ENTITY,
+    ),
+    LLM_PROVIDER_GEMINI: (
+        CONF_LLM_BASE_URL,
+        CONF_AI_TASK_ENTITY,
+    ),
+    LLM_PROVIDER_OPENAI_COMPAT: (CONF_AI_TASK_ENTITY,),
+}
+
 
 def merged_entry_config(entry: config_entries.ConfigEntry) -> dict[str, Any]:
     """Return merged ConfigEntry data and options."""
     return {**entry.data, **entry.options}
+
+
+def _sanitize_llm_provider_fields(
+    data: dict[str, Any], provider: str
+) -> dict[str, Any]:
+    """Explicitly clear LLM keys not applicable to the chosen provider."""
+    sanitized = dict(data)
+    normalized_provider = str(provider or LLM_PROVIDER_NONE).strip()
+    keys_to_clear = _CLEARED_LLM_KEYS_BY_PROVIDER.get(
+        normalized_provider,
+        _CLEARED_LLM_KEYS_BY_PROVIDER[LLM_PROVIDER_NONE],
+    )
+    for key in keys_to_clear:
+        sanitized[key] = None
+    return sanitized
+
+
+def _merge_step_options(
+    base: Mapping[str, Any],
+    schema: vol.Schema,
+    user_input: dict[str, Any],
+) -> dict[str, Any]:
+    """Merge step input into base options, explicitly clearing omitted Optional keys."""
+    merged = dict(base)
+    for key in schema.schema:
+        if isinstance(key, vol.Optional):
+            key_name = str(key.schema)
+            if key_name not in user_input:
+                merged[key_name] = None
+    merged.update(user_input)
+    return merged
 
 
 def _find_hub_entry(hass: HomeAssistant) -> config_entries.ConfigEntry | None:
@@ -120,6 +184,19 @@ def _find_hub_entry(hass: HomeAssistant) -> config_entries.ConfigEntry | None:
         if entry.data.get(ENTRY_KIND) == ENTRY_KIND_HUB:
             return entry
     return None
+
+
+def _resolve_effective_language(
+    hass: HomeAssistant, config: Mapping[str, Any]
+) -> str:
+    """Resolve effective language from person override or Hub configuration."""
+    lang_ovr = str(config.get(CONF_LANGUAGE_OVERRIDE) or "inherit")
+    if lang_ovr != "inherit":
+        return lang_ovr
+    hub = _find_hub_entry(hass)
+    if hub is None:
+        return DEFAULT_LANGUAGE
+    return str(merged_entry_config(hub).get(CONF_LANGUAGE) or DEFAULT_LANGUAGE)
 
 
 async def _validate_llm_input(
@@ -190,7 +267,7 @@ def _hub_base_schema(defaults: dict[str, Any]) -> vol.Schema:
     return vol.Schema(
         {
             vol.Required(
-                CONF_LANGUAGE, default=defaults.get(CONF_LANGUAGE, DEFAULT_LANGUAGE)
+                CONF_LANGUAGE, default=defaults.get(CONF_LANGUAGE) or DEFAULT_LANGUAGE
             ): selector.SelectSelector(
                 selector.SelectSelectorConfig(
                     options=SUPPORTED_LANGUAGES,
@@ -200,7 +277,7 @@ def _hub_base_schema(defaults: dict[str, Any]) -> vol.Schema:
             ),
             vol.Required(
                 CONF_LLM_PROVIDER,
-                default=defaults.get(CONF_LLM_PROVIDER, LLM_PROVIDER_NONE),
+                default=defaults.get(CONF_LLM_PROVIDER) or LLM_PROVIDER_NONE,
             ): selector.SelectSelector(
                 selector.SelectSelectorConfig(
                     options=LLM_PROVIDERS,
@@ -209,13 +286,13 @@ def _hub_base_schema(defaults: dict[str, Any]) -> vol.Schema:
                 )
             ),
             vol.Optional(
-                CONF_USDA_API_KEY, default=defaults.get(CONF_USDA_API_KEY, "")
+                CONF_USDA_API_KEY, default=defaults.get(CONF_USDA_API_KEY) or ""
             ): selector.TextSelector(
                 selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
             ),
             vol.Optional(
                 CONF_GLOBAL_BASELINE_NOTES,
-                default=defaults.get(CONF_GLOBAL_BASELINE_NOTES, ""),
+                default=defaults.get(CONF_GLOBAL_BASELINE_NOTES) or "",
             ): selector.TextSelector(selector.TextSelectorConfig(multiline=True)),
         }
     )
@@ -256,6 +333,10 @@ def _llm_provider_details_schema(
                 ): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="ai_task")
                 ),
+                vol.Optional(
+                    CONF_LLM_TIMEOUT_S,
+                    default=default_timeout,
+                ): timeout_selector,
             }
         )
 
@@ -290,7 +371,7 @@ def _llm_provider_details_schema(
             {
                 vol.Required(
                     CONF_LLM_API_KEY,
-                    default=defaults.get(CONF_LLM_API_KEY, "") if same_provider else "",
+                    default=(defaults.get(CONF_LLM_API_KEY) or "") if same_provider else "",
                 ): selector.TextSelector(
                     selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
                 ),
@@ -314,7 +395,7 @@ def _llm_provider_details_schema(
             ): selector.TextSelector(),
             vol.Optional(
                 CONF_LLM_API_KEY,
-                default=defaults.get(CONF_LLM_API_KEY, "") if same_provider else "",
+                default=(defaults.get(CONF_LLM_API_KEY) or "") if same_provider else "",
             ): selector.TextSelector(
                 selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
             ),
@@ -612,7 +693,7 @@ def _entities_schema(defaults: dict[str, Any]) -> vol.Schema:
             ): selector.EntitySelector(selector.EntitySelectorConfig(domain="todo")),
             vol.Optional(
                 CONF_NOTIFY_SERVICE,
-                default=defaults.get(CONF_NOTIFY_SERVICE, ""),
+                default=defaults.get(CONF_NOTIFY_SERVICE) or "",
             ): selector.TextSelector(),
         }
     )
@@ -628,7 +709,7 @@ def _llm_override_schema(defaults: dict[str, Any], hass: HomeAssistant | None = 
             ): selector.BooleanSelector(),
             vol.Required(
                 CONF_LLM_PROVIDER,
-                default=defaults.get(CONF_LLM_PROVIDER, LLM_PROVIDER_NONE),
+                default=defaults.get(CONF_LLM_PROVIDER) or LLM_PROVIDER_NONE,
             ): selector.SelectSelector(
                 selector.SelectSelectorConfig(
                     options=LLM_PROVIDERS,
@@ -643,22 +724,22 @@ def _llm_override_schema(defaults: dict[str, Any], hass: HomeAssistant | None = 
                 selector.EntitySelectorConfig(domain="ai_task")
             ),
             vol.Optional(
-                CONF_LLM_API_KEY, default=defaults.get(CONF_LLM_API_KEY, "")
+                CONF_LLM_API_KEY, default=defaults.get(CONF_LLM_API_KEY) or ""
             ): selector.TextSelector(
                 selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
             ),
             vol.Optional(
-                CONF_LLM_BASE_URL, default=defaults.get(CONF_LLM_BASE_URL, "")
+                CONF_LLM_BASE_URL, default=defaults.get(CONF_LLM_BASE_URL) or ""
             ): selector.TextSelector(),
             vol.Optional(
-                CONF_LLM_MODEL, default=defaults.get(CONF_LLM_MODEL, "")
+                CONF_LLM_MODEL, default=defaults.get(CONF_LLM_MODEL) or ""
             ): selector.TextSelector(),
             vol.Optional(
                 CONF_LLM_TIMEOUT_S,
                 default=float(
                     defaults.get(CONF_LLM_TIMEOUT_S)
                     or _default_timeout_for_provider(
-                        str(defaults.get(CONF_LLM_PROVIDER, LLM_PROVIDER_NONE))
+                        str(defaults.get(CONF_LLM_PROVIDER) or LLM_PROVIDER_NONE)
                     )
                 ),
             ): selector.NumberSelector(
@@ -682,11 +763,11 @@ def _diet_schema(defaults: dict[str, Any], language: str) -> vol.Schema:
         {
             vol.Required(
                 CONF_MEAL_SLOTS,
-                default=defaults.get(CONF_MEAL_SLOTS, default_slots),
+                default=defaults.get(CONF_MEAL_SLOTS) or default_slots,
             ): selector.TextSelector(),
             vol.Required(
                 CONF_DIETARY_REGIME,
-                default=defaults.get(CONF_DIETARY_REGIME, "omnivore"),
+                default=defaults.get(CONF_DIETARY_REGIME) or "omnivore",
             ): selector.SelectSelector(
                 selector.SelectSelectorConfig(
                     options=[
@@ -702,13 +783,13 @@ def _diet_schema(defaults: dict[str, Any], language: str) -> vol.Schema:
                 )
             ),
             vol.Optional(
-                CONF_ALLERGIES, default=defaults.get(CONF_ALLERGIES, "")
+                CONF_ALLERGIES, default=defaults.get(CONF_ALLERGIES) or ""
             ): selector.TextSelector(),
             vol.Optional(
-                CONF_INTOLERANCES, default=defaults.get(CONF_INTOLERANCES, "")
+                CONF_INTOLERANCES, default=defaults.get(CONF_INTOLERANCES) or ""
             ): selector.TextSelector(),
             vol.Optional(
-                CONF_BLACKLIST, default=defaults.get(CONF_BLACKLIST, "")
+                CONF_BLACKLIST, default=defaults.get(CONF_BLACKLIST) or ""
             ): selector.TextSelector(),
         }
     )
@@ -744,14 +825,15 @@ class CaloriesBuddyConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Step 1: Language, LLM Provider selection, USDA key, and household notes."""
         if user_input is not None:
-            provider = str(user_input.get(CONF_LLM_PROVIDER, LLM_PROVIDER_NONE))
+            provider = str(user_input.get(CONF_LLM_PROVIDER) or LLM_PROVIDER_NONE)
             self._hub_draft = dict(user_input)
             if provider == LLM_PROVIDER_NONE:
                 await self.async_set_unique_id("hub")
                 self._abort_if_unique_id_configured()
+                sanitized = _sanitize_llm_provider_fields(self._hub_draft, provider)
                 return self.async_create_entry(
                     title="Calories Buddy — Household Hub",
-                    data={ENTRY_KIND: ENTRY_KIND_HUB, **self._hub_draft},
+                    data={ENTRY_KIND: ENTRY_KIND_HUB, **sanitized},
                 )
             return await self.async_step_hub_llm()
 
@@ -764,10 +846,12 @@ class CaloriesBuddyConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Step 2: Configure only the fields required by the chosen LLM provider."""
-        provider = str(self._hub_draft.get(CONF_LLM_PROVIDER, LLM_PROVIDER_NONE))
+        provider = str(self._hub_draft.get(CONF_LLM_PROVIDER) or LLM_PROVIDER_NONE)
         errors: dict[str, str] = {}
         if user_input is not None:
-            combined = {**self._hub_draft, **user_input}
+            combined = _sanitize_llm_provider_fields(
+                {**self._hub_draft, **user_input}, provider
+            )
             errors = await _validate_llm_input(self.hass, combined)
             if not errors:
                 await self.async_set_unique_id("hub")
@@ -890,10 +974,16 @@ class CaloriesBuddyConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Step 5: Optional per-person LLM provider override."""
         errors: dict[str, str] = {}
         if user_input is not None:
-            if user_input.get(CONF_LLM_OVERRIDE_ENABLED):
-                errors = await _validate_llm_input(self.hass, user_input)
+            effective_provider = (
+                str(user_input.get(CONF_LLM_PROVIDER) or LLM_PROVIDER_NONE)
+                if user_input.get(CONF_LLM_OVERRIDE_ENABLED)
+                else LLM_PROVIDER_NONE
+            )
+            sanitized = _sanitize_llm_provider_fields(user_input, effective_provider)
+            if sanitized.get(CONF_LLM_OVERRIDE_ENABLED):
+                errors = await _validate_llm_input(self.hass, sanitized)
             if not errors:
-                self._person_data.update(user_input)
+                self._person_data.update(sanitized)
                 return await self.async_step_person_diet()
 
         return self.async_show_form(
@@ -906,14 +996,7 @@ class CaloriesBuddyConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Step 6: Meal slots, dietary regime, allergies, and food blacklist."""
-        hub = _find_hub_entry(self.hass)
-        hub_lang = (
-            merged_entry_config(hub).get(CONF_LANGUAGE, DEFAULT_LANGUAGE)
-            if hub
-            else DEFAULT_LANGUAGE
-        )
-        lang_ovr = self._person_data.get(CONF_LANGUAGE_OVERRIDE, "inherit")
-        eff_lang = hub_lang if lang_ovr == "inherit" else str(lang_ovr)
+        eff_lang = _resolve_effective_language(self.hass, self._person_data)
 
         if user_input is not None:
             self._person_data.update(user_input)
@@ -935,7 +1018,9 @@ class CaloriesBuddyOptionsFlow(config_entries.OptionsFlow):
 
     def __init__(self) -> None:
         self._hub_draft: dict[str, Any] = {}
+        self._hub_options_draft: dict[str, Any] | None = None
         self._previous_provider: str | None = None
+        self._pending_options: dict[str, Any] | None = None
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -953,19 +1038,27 @@ class CaloriesBuddyOptionsFlow(config_entries.OptionsFlow):
     ) -> ConfigFlowResult:
         """Step 1: Edit global language, LLM provider, USDA key, and baseline notes."""
         current = merged_entry_config(self.config_entry)
+        schema = _hub_base_schema(current)
         if user_input is not None:
-            provider = str(user_input.get(CONF_LLM_PROVIDER, LLM_PROVIDER_NONE))
-            self._previous_provider = str(current.get(CONF_LLM_PROVIDER, LLM_PROVIDER_NONE))
-            self._hub_draft = {**current, **user_input}
+            provider = str(user_input.get(CONF_LLM_PROVIDER) or LLM_PROVIDER_NONE)
+            self._previous_provider = str(
+                current.get(CONF_LLM_PROVIDER) or LLM_PROVIDER_NONE
+            )
+            self._hub_draft = _merge_step_options(current, schema, user_input)
+            step_options = _merge_step_options(
+                self.config_entry.options, schema, user_input
+            )
             if provider == LLM_PROVIDER_NONE:
                 return self.async_create_entry(
-                    title="", data={**self.config_entry.options, **user_input}
+                    title="",
+                    data=_sanitize_llm_provider_fields(step_options, provider),
                 )
+            self._hub_options_draft = step_options
             return await self.async_step_hub_options_llm()
 
         return self.async_show_form(
             step_id="hub_options",
-            data_schema=_hub_base_schema(current),
+            data_schema=schema,
         )
 
     async def async_step_hub_options_llm(
@@ -974,23 +1067,47 @@ class CaloriesBuddyOptionsFlow(config_entries.OptionsFlow):
         """Step 2: Configure only the fields required by the selected LLM provider."""
         current = merged_entry_config(self.config_entry)
         draft = self._hub_draft or current
-        provider = str(draft.get(CONF_LLM_PROVIDER, LLM_PROVIDER_NONE))
+        provider = str(draft.get(CONF_LLM_PROVIDER) or LLM_PROVIDER_NONE)
+        schema = _llm_provider_details_schema(
+            provider,
+            draft,
+            self.hass,
+            previous_provider=self._previous_provider,
+        )
         errors: dict[str, str] = {}
         if user_input is not None:
-            combined = {**draft, **user_input}
+            combined = _sanitize_llm_provider_fields(
+                _merge_step_options(draft, schema, user_input),
+                provider,
+            )
             errors = await _validate_llm_input(self.hass, combined)
             if not errors:
-                return self.async_create_entry(
-                    title="", data={**self.config_entry.options, **combined}
+                base_options = (
+                    self._hub_options_draft
+                    if self._hub_options_draft is not None
+                    else self.config_entry.options
                 )
+                updated_options = _sanitize_llm_provider_fields(
+                    _merge_step_options(base_options, schema, user_input),
+                    provider,
+                )
+                updated_options[CONF_LLM_PROVIDER] = provider
+                for key in (CONF_LLM_MODEL, CONF_LLM_BASE_URL):
+                    if key in combined and combined[key] is not None:
+                        updated_options[key] = combined[key]
+                return self.async_create_entry(title="", data=updated_options)
 
         return self.async_show_form(
             step_id="hub_options_llm",
-            data_schema=_llm_provider_details_schema(
-                provider,
-                user_input or draft,
-                self.hass,
-                previous_provider=self._previous_provider,
+            data_schema=(
+                _llm_provider_details_schema(
+                    provider,
+                    user_input,
+                    self.hass,
+                    previous_provider=provider,
+                )
+                if user_input is not None
+                else schema
             ),
             errors=errors,
             description_placeholders={"provider": provider},
@@ -1001,57 +1118,69 @@ class CaloriesBuddyOptionsFlow(config_entries.OptionsFlow):
     ) -> ConfigFlowResult:
         """Edit Person biometrics, goal, and TDEE settings."""
         current = merged_entry_config(self.config_entry)
+        schema = _biometrics_schema(current)
         if user_input is not None:
-            updated = {**self.config_entry.options, **user_input}
+            updated = _merge_step_options(self.config_entry.options, schema, user_input)
             if user_input.get(CONF_TARGET_MODE) == TargetMode.MANUAL.value:
                 self._pending_options = updated
                 return await self.async_step_manual_targets()
             return self.async_create_entry(title="", data=updated)
 
-        return self.async_show_form(
-            step_id="biometrics", data_schema=_biometrics_schema(current)
-        )
+        return self.async_show_form(step_id="biometrics", data_schema=schema)
 
     async def async_step_manual_targets(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Edit Manual / Nutritionist kcal and macro targets."""
         current = merged_entry_config(self.config_entry)
+        schema = _manual_targets_schema(current)
         if user_input is not None:
-            base = getattr(self, "_pending_options", dict(self.config_entry.options))
-            return self.async_create_entry(title="", data={**base, **user_input})
+            base = (
+                self._pending_options
+                if self._pending_options is not None
+                else self.config_entry.options
+            )
+            return self.async_create_entry(
+                title="", data=_merge_step_options(base, schema, user_input)
+            )
 
-        return self.async_show_form(
-            step_id="manual_targets", data_schema=_manual_targets_schema(current)
-        )
+        return self.async_show_form(step_id="manual_targets", data_schema=schema)
 
     async def async_step_entities(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Edit mapped HA sensors, shopping list, and notification service."""
         current = merged_entry_config(self.config_entry)
+        schema = _entities_schema(current)
         if user_input is not None:
             return self.async_create_entry(
-                title="", data={**self.config_entry.options, **user_input}
+                title="",
+                data=_merge_step_options(self.config_entry.options, schema, user_input),
             )
 
-        return self.async_show_form(
-            step_id="entities", data_schema=_entities_schema(current)
-        )
+        return self.async_show_form(step_id="entities", data_schema=schema)
 
     async def async_step_llm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Edit per-person LLM override settings."""
         current = merged_entry_config(self.config_entry)
+        schema = _llm_override_schema(current, self.hass)
         errors: dict[str, str] = {}
         if user_input is not None:
-            if user_input.get(CONF_LLM_OVERRIDE_ENABLED):
-                errors = await _validate_llm_input(self.hass, user_input)
+            effective_provider = (
+                str(user_input.get(CONF_LLM_PROVIDER) or LLM_PROVIDER_NONE)
+                if user_input.get(CONF_LLM_OVERRIDE_ENABLED)
+                else LLM_PROVIDER_NONE
+            )
+            updated = _sanitize_llm_provider_fields(
+                _merge_step_options(self.config_entry.options, schema, user_input),
+                effective_provider,
+            )
+            if updated.get(CONF_LLM_OVERRIDE_ENABLED):
+                errors = await _validate_llm_input(self.hass, updated)
             if not errors:
-                return self.async_create_entry(
-                    title="", data={**self.config_entry.options, **user_input}
-                )
+                return self.async_create_entry(title="", data=updated)
 
         return self.async_show_form(
             step_id="llm",
@@ -1064,13 +1193,12 @@ class CaloriesBuddyOptionsFlow(config_entries.OptionsFlow):
     ) -> ConfigFlowResult:
         """Edit meal slots, dietary regime, allergies, and blacklist."""
         current = merged_entry_config(self.config_entry)
-        lang_ovr = current.get(CONF_LANGUAGE_OVERRIDE, "inherit")
-        lang = DEFAULT_LANGUAGE if lang_ovr == "inherit" else str(lang_ovr)
+        lang = _resolve_effective_language(self.hass, current)
+        schema = _diet_schema(current, lang)
         if user_input is not None:
             return self.async_create_entry(
-                title="", data={**self.config_entry.options, **user_input}
+                title="",
+                data=_merge_step_options(self.config_entry.options, schema, user_input),
             )
 
-        return self.async_show_form(
-            step_id="diet", data_schema=_diet_schema(current, lang)
-        )
+        return self.async_show_form(step_id="diet", data_schema=schema)
