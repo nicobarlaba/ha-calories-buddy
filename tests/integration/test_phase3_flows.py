@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.core import HomeAssistant, State
@@ -780,3 +780,71 @@ async def test_backfill_skips_unloaded_unit_sensitive_entities_without_latching(
     by_date_second = {s.snap_date: s for s in snaps_second}
     assert by_date_second[d2].weight_kg == pytest.approx(68.04, abs=0.05)  # 150 lb -> kg
     assert by_date_second[d2].total_kcal == pytest.approx(2000.0, abs=1.0)  # 8368 kJ -> kcal
+
+
+async def test_backfill_idempotent_rerun_skips_second_coordinator_refresh(
+    hass: HomeAssistant,
+) -> None:
+    """Verify w1-storage exact rowcount (0 on repeat) + w1-runtime skip extra coordinator refresh."""
+    hass.states.async_set("sensor.idemp_weight", "78.0", {"unit_of_measurement": "kg"})
+    await setup_hub_and_persons(
+        hass,
+        persons=[
+            {
+                CONF_PERSON_ID: "person_idemp",
+                CONF_DISPLAY_NAME: "IdempUser",
+                CONF_HA_PERSON_ENTITY: "person.idemp",
+                CONF_WEIGHT_ENTITY: "sensor.idemp_weight",
+            }
+        ],
+    )
+    runtime: DomainRuntime = hass.data[DOMAIN]
+    person_rt = runtime.persons["person_idemp"]
+    today = dt_util.now().date()
+    d2 = today - timedelta(days=2)
+    d2_ts = datetime(
+        d2.year, d2.month, d2.day, 12, 0, tzinfo=dt_util.DEFAULT_TIME_ZONE
+    ).timestamp()
+
+    stats_payload = {
+        "sensor.idemp_weight": [{"start": d2_ts, "mean": 78.5, "min": 78.5, "max": 78.5}]
+    }
+    fake_recorder = MagicMock()
+
+    async def _run_job(fn: object, *args: object) -> object:
+        return fn(*args)  # type: ignore[operator]
+
+    fake_recorder.async_add_executor_job = _run_job
+    hass.config.components.add("recorder")
+
+    with (
+        patch("homeassistant.helpers.recorder.get_instance", return_value=fake_recorder),
+        patch(
+            "homeassistant.components.recorder.statistics.statistics_during_period",
+            return_value=stats_payload,
+        ),
+        patch(
+            "homeassistant.components.recorder.history.get_significant_states",
+            return_value={},
+        ),
+        patch.object(
+            person_rt.coordinator,
+            "async_refresh",
+            new=AsyncMock(wraps=person_rt.coordinator.async_refresh),
+        ) as refresh_spy,
+    ):
+        written_first = await async_ensure_biometrics_backfilled(
+            hass, runtime, person_rt, days=14
+        )
+        assert written_first == 1
+        assert person_rt.backfilled_days == 14
+        assert refresh_spy.call_count == 1
+
+        # Simulate restart / unlatched re-run against already-persisted snapshots
+        person_rt.backfilled_days = 0
+        written_second = await async_ensure_biometrics_backfilled(
+            hass, runtime, person_rt, days=14
+        )
+        assert written_second == 0
+        assert person_rt.backfilled_days == 14
+        assert refresh_spy.call_count == 1

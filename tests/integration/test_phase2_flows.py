@@ -169,7 +169,10 @@ async def test_ha_ai_task_client_and_hub_config_flow(hass: HomeAssistant) -> Non
     )
     assert llm_step["type"] is FlowResultType.FORM
     assert llm_step["step_id"] == "hub_llm"
-    assert {str(k) for k in llm_step["data_schema"].schema} == {CONF_AI_TASK_ENTITY}
+    assert {str(k) for k in llm_step["data_schema"].schema} == {
+        CONF_AI_TASK_ENTITY,
+        CONF_LLM_TIMEOUT_S,
+    }
 
     done_res = await hass.config_entries.flow.async_configure(
         flow_res["flow_id"],
