@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.core import Context, HomeAssistant
@@ -523,3 +523,193 @@ async def test_services_and_websocket_multi_user_isolation(
     msg87 = await client.receive_json()
     assert msg87["success"] is True
     assert msg87["result"]["deleted"] is True
+
+
+async def test_delete_meal_feedback_isolation_and_non_dashboard_ws_decoupling(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    hass_admin_user: MockUser,
+) -> None:
+    """Verify delete_meal_feedback user isolation and non-dashboard WS refresh decoupling."""
+    await setup_hub_and_persons(
+        hass,
+        persons=[
+            {
+                CONF_PERSON_ID: "person_admin",
+                CONF_DISPLAY_NAME: "AdminUser",
+                CONF_HA_USER_ID: hass_admin_user.id,
+                CONF_LANGUAGE_OVERRIDE: "it",
+            },
+            {
+                CONF_PERSON_ID: "person_giulia",
+                CONF_DISPLAY_NAME: "Giulia",
+                CONF_HA_USER_ID: "other_user_id",
+                CONF_LANGUAGE_OVERRIDE: "en",
+            },
+        ],
+    )
+    runtime = hass.data[DOMAIN]
+    client = await hass_ws_client(hass)
+
+    # 1. Create meal feedback for both users and verify strict per-person delete isolation
+    await client.send_json(
+        {
+            "id": 100,
+            "type": f"{DOMAIN}/set_meal_feedback",
+            "title": "Pasta al pesto",
+            "rating": "like",
+        }
+    )
+    fb_admin_resp = await client.receive_json()
+    assert fb_admin_resp["success"] is True
+    admin_fb_id = fb_admin_resp["result"]["feedback"]["feedback_id"]
+
+    await client.send_json(
+        {
+            "id": 101,
+            "type": f"{DOMAIN}/set_meal_feedback",
+            "person_id": "person_giulia",
+            "title": "Avocado Toast",
+            "rating": "dislike",
+        }
+    )
+    fb_giulia_resp = await client.receive_json()
+    assert fb_giulia_resp["success"] is True
+    giulia_fb_id = fb_giulia_resp["result"]["feedback"]["feedback_id"]
+
+    # AdminUser cannot delete Giulia's feedback
+    await client.send_json(
+        {
+            "id": 102,
+            "type": f"{DOMAIN}/delete_meal_feedback",
+            "feedback_id": giulia_fb_id,
+        }
+    )
+    cross_del_resp = await client.receive_json()
+    assert cross_del_resp["success"] is True
+    assert cross_del_resp["result"]["deleted"] is False
+
+    # Giulia's feedback remains intact
+    await client.send_json(
+        {
+            "id": 103,
+            "type": f"{DOMAIN}/get_preferences",
+            "person_id": "person_giulia",
+        }
+    )
+    giulia_prefs = await client.receive_json()
+    assert giulia_prefs["success"] is True
+    assert any(
+        fb["feedback_id"] == giulia_fb_id for fb in giulia_prefs["result"]["feedback"]
+    )
+
+    # AdminUser deletes own feedback cleanly; repeat delete returns False
+    await client.send_json(
+        {
+            "id": 104,
+            "type": f"{DOMAIN}/delete_meal_feedback",
+            "feedback_id": admin_fb_id,
+        }
+    )
+    own_del_resp = await client.receive_json()
+    assert own_del_resp["success"] is True
+    assert own_del_resp["result"]["deleted"] is True
+
+    await client.send_json(
+        {
+            "id": 105,
+            "type": f"{DOMAIN}/delete_meal_feedback",
+            "feedback_id": admin_fb_id,
+        }
+    )
+    repeat_del_resp = await client.receive_json()
+    assert repeat_del_resp["success"] is True
+    assert repeat_del_resp["result"]["deleted"] is False
+
+    # 2. Recipe & shopping WS mutations emit EVENT_DATA_UPDATED without refreshing coordinator
+    events_received: list[dict[str, object]] = []
+    unsub = hass.bus.async_listen(
+        EVENT_DATA_UPDATED, lambda ev: events_received.append(dict(ev.data))
+    )
+    admin_coord = runtime.persons["person_admin"].coordinator
+    try:
+        with patch.object(
+            admin_coord,
+            "async_refresh",
+            new=AsyncMock(wraps=admin_coord.async_refresh),
+        ) as refresh_spy:
+            await client.send_json(
+                {
+                    "id": 106,
+                    "type": f"{DOMAIN}/save_recipe",
+                    "name": "Overnight Oats",
+                    "servings": 2,
+                    "ingredients": [
+                        {
+                            "food_id": "seed_oats_raw",
+                            "name": "Fiocchi d'avena",
+                            "quantity": 100,
+                            "unit": "g",
+                            "state": "raw",
+                        }
+                    ],
+                }
+            )
+            save_rec_resp = await client.receive_json()
+            assert save_rec_resp["success"] is True
+            recipe_id = save_rec_resp["result"]["recipe"]["recipe_id"]
+
+            await client.send_json(
+                {
+                    "id": 107,
+                    "type": f"{DOMAIN}/generate_shopping_draft",
+                }
+            )
+            gen_shop_resp = await client.receive_json()
+            assert gen_shop_resp["success"] is True
+
+            await client.send_json(
+                {
+                    "id": 108,
+                    "type": f"{DOMAIN}/delete_recipe",
+                    "recipe_id": recipe_id,
+                }
+            )
+            del_rec_resp = await client.receive_json()
+            assert del_rec_resp["success"] is True
+            assert del_rec_resp["result"]["deleted"] is True
+
+            # Non-existent delete_meal / restore_meal should not notify or refresh
+            await client.send_json(
+                {
+                    "id": 109,
+                    "type": f"{DOMAIN}/delete_meal",
+                    "log_id": "missing_log_id",
+                }
+            )
+            miss_del_resp = await client.receive_json()
+            assert miss_del_resp["success"] is True
+            assert miss_del_resp["result"]["deleted"] is False
+
+            await client.send_json(
+                {
+                    "id": 110,
+                    "type": f"{DOMAIN}/restore_meal",
+                    "log_id": "missing_log_id",
+                }
+            )
+            miss_res_resp = await client.receive_json()
+            assert miss_res_resp["success"] is True
+            assert miss_res_resp["result"]["restored"] is False
+
+            await hass.async_block_till_done()
+            assert refresh_spy.call_count == 0
+    finally:
+        unsub()
+
+    reasons = [e.get("reason") for e in events_received]
+    assert "ws_save_recipe" in reasons
+    assert "ws_generate_shopping_draft" in reasons
+    assert "ws_delete_recipe" in reasons
+    assert "ws_delete_meal" not in reasons
+    assert "ws_restore_meal" not in reasons

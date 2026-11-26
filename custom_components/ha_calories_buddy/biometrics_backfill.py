@@ -70,14 +70,23 @@ def _convert_steps_value(val: float, _unit: str | None = None) -> int | None:
     return iv if 0 <= iv <= 200000 else None
 
 
-def _unit_for_entity(hass: HomeAssistant, entity_id: str | None) -> str | None:
+def _resolve_unit_sensitive_entity(
+    hass: HomeAssistant,
+    entity_id: str | None,
+) -> tuple[str | None, str | None, bool]:
+    """Capture unit string for a unit-sensitive entity before executor dispatch.
+
+    Returns ``(active_entity_id, unit_str, skipped_unloaded)``. When the entity's
+    HA state has not loaded yet (``state is None``), skip querying it so imperial
+    (lb) or kJ readings are never mis-persisted as kg/kcal.
+    """
     if not entity_id:
-        return None
+        return None, None, False
     st = hass.states.get(entity_id)
     if st is None:
-        return None
+        return None, None, True
     raw_u = st.attributes.get("unit_of_measurement")
-    return str(raw_u) if raw_u is not None else None
+    return entity_id, (str(raw_u) if raw_u is not None else None), False
 
 
 def _to_local_date(raw_ts: Any) -> date | None:
@@ -244,17 +253,17 @@ def _extract_history_daily_values(
     return by_day
 
 
-async def async_backfill_biometrics_from_recorder(
+async def _async_backfill_biometrics_from_recorder_detailed(
     hass: HomeAssistant,
     runtime: DomainRuntime,
     profile: PersonProfile,
     *,
     days: int = 90,
     today: date | None = None,
-) -> int:
-    """Backfill past completed days from HA Recorder statistics & history, then update EMAs."""
+) -> tuple[int, int, bool]:
+    """Backfill past completed days from Recorder and return (written, emas_updated, complete)."""
     if "recorder" not in hass.config.components:
-        return 0
+        return 0, 0, False
 
     m = profile.entity_mappings
     tracked_entities: list[str] = [
@@ -269,7 +278,7 @@ async def async_backfill_biometrics_from_recorder(
         if eid
     ]
     if not tracked_entities:
-        return 0
+        return 0, 0, True
 
     try:
         from homeassistant.components.recorder import history, statistics
@@ -277,13 +286,48 @@ async def async_backfill_biometrics_from_recorder(
 
         recorder_inst = get_instance(hass)
     except Exception:  # noqa: BLE001
-        return 0
+        return 0, 0, False
 
     cur_today = today or dt_util.now().date()
     end_d = cur_today - timedelta(days=1)
     start_d = cur_today - timedelta(days=max(1, days - 1))
     if end_d < start_d:
-        return 0
+        return 0, 0, True
+
+    weight_eid, w_unit, w_skipped = _resolve_unit_sensitive_entity(hass, m.weight_entity)
+    active_eid, a_unit, a_skipped = _resolve_unit_sensitive_entity(
+        hass, m.active_kcal_entity
+    )
+    total_eid, t_unit, t_skipped = _resolve_unit_sensitive_entity(
+        hass, m.total_kcal_entity
+    )
+    bf_eid = m.body_fat_entity or None
+    steps_eid = m.steps_entity or None
+
+    for skipped_eid, was_skipped in (
+        (m.weight_entity, w_skipped),
+        (m.active_kcal_entity, a_skipped),
+        (m.total_kcal_entity, t_skipped),
+    ):
+        if was_skipped and skipped_eid:
+            log_event(
+                _LOGGER,
+                logging.DEBUG,
+                "biometrics_backfill_entity_unloaded",
+                person_id=profile.person_id,
+                entity_id=skipped_eid,
+            )
+
+    incomplete = w_skipped or a_skipped or t_skipped
+    query_entities = list(
+        dict.fromkeys(
+            eid
+            for eid in (weight_eid, bf_eid, active_eid, total_eid, steps_eid)
+            if eid
+        )
+    )
+    if not query_entities:
+        return 0, 0, not incomplete
 
     stats_start_utc = dt_util.as_utc(
         datetime.combine(
@@ -298,9 +342,38 @@ async def async_backfill_biometrics_from_recorder(
         datetime.combine(hist_start_d, time.min, tzinfo=dt_util.DEFAULT_TIME_ZONE)
     )
 
-    entity_set = set(tracked_entities)
+    existing_hist_snaps = await runtime.profile_repo.get_biometric_snapshots_range(
+        profile.person_id, hist_start_d, end_d
+    )
+    persisted_weight_dates = {
+        s.snap_date for s in existing_hist_snaps if s.weight_kg is not None
+    }
+    persisted_bf_dates = {
+        s.snap_date for s in existing_hist_snaps if s.body_fat_pct is not None
+    }
+    persisted_active_dates = {
+        s.snap_date for s in existing_hist_snaps if s.active_kcal is not None
+    }
+    persisted_total_dates = {
+        s.snap_date for s in existing_hist_snaps if s.total_kcal is not None
+    }
+    persisted_steps_dates = {
+        s.snap_date for s in existing_hist_snaps if s.steps is not None
+    }
+    hist_dates = {
+        hist_start_d + timedelta(days=offset)
+        for offset in range((end_d - hist_start_d).days + 1)
+    }
 
-    def _query_recorder() -> tuple[dict[str, list[Any]], dict[str, list[Any]]]:
+    entity_set = set(query_entities)
+
+    def _query_recorder() -> tuple[
+        dict[date, float],
+        dict[date, float],
+        dict[date, float],
+        dict[date, float],
+        dict[date, int],
+    ]:
         stats_res = statistics.statistics_during_period(
             hass,
             stats_start_utc,
@@ -310,20 +383,163 @@ async def async_backfill_biometrics_from_recorder(
             None,
             {"mean", "min", "max", "state", "change"},
         )
-        hist_res = history.get_significant_states(
-            hass,
-            hist_start_utc,
-            end_utc,
-            tracked_entities,
-            include_start_time_state=False,
-            significant_changes_only=True,
-            minimal_response=True,
-            no_attributes=True,
+        stats_map = dict(stats_res or {})
+
+        w_day: dict[date, float] = (
+            _extract_measurement_series(
+                stats_map.get(weight_eid, []),
+                start_d=start_d,
+                end_d=end_d,
+                unit=w_unit,
+                converter=_convert_weight_value,
+            )
+            if weight_eid
+            else {}
         )
-        return dict(stats_res or {}), dict(hist_res or {})
+        b_day: dict[date, float] = (
+            _extract_measurement_series(
+                stats_map.get(bf_eid, []),
+                start_d=start_d,
+                end_d=end_d,
+                unit=None,
+                converter=_convert_body_fat_value,
+            )
+            if bf_eid
+            else {}
+        )
+        a_day: dict[date, float] = (
+            _extract_daily_total_series(
+                stats_map.get(active_eid, []),
+                start_d=start_d,
+                end_d=end_d,
+                unit=a_unit,
+                converter=_convert_energy_value,
+            )
+            if active_eid
+            else {}
+        )
+        t_day: dict[date, float] = (
+            _extract_daily_total_series(
+                stats_map.get(total_eid, []),
+                start_d=start_d,
+                end_d=end_d,
+                unit=t_unit,
+                converter=_convert_energy_value,
+            )
+            if total_eid
+            else {}
+        )
+        s_day: dict[date, int] = (
+            _extract_daily_total_series(
+                stats_map.get(steps_eid, []),
+                start_d=start_d,
+                end_d=end_d,
+                unit=None,
+                converter=_convert_steps_value,
+            )
+            if steps_eid
+            else {}
+        )
+
+        history_entities: list[str] = []
+        if weight_eid and (hist_dates - persisted_weight_dates):
+            history_entities.append(weight_eid)
+        if bf_eid and (hist_dates - persisted_bf_dates):
+            history_entities.append(bf_eid)
+        if active_eid and (hist_dates - set(a_day) - persisted_active_dates):
+            history_entities.append(active_eid)
+        if total_eid and (hist_dates - set(t_day) - persisted_total_dates):
+            history_entities.append(total_eid)
+        if steps_eid and (hist_dates - set(s_day) - persisted_steps_dates):
+            history_entities.append(steps_eid)
+        history_entities = list(dict.fromkeys(history_entities))
+        history_entity_set = set(history_entities)
+
+        if history_entities:
+            hist_res = history.get_significant_states(
+                hass,
+                hist_start_utc,
+                end_utc,
+                history_entities,
+                include_start_time_state=False,
+                significant_changes_only=True,
+                minimal_response=True,
+                no_attributes=True,
+            )
+            hist_map = dict(hist_res or {})
+        else:
+            hist_map = {}
+
+        if weight_eid and weight_eid in history_entity_set and weight_eid in hist_map:
+            for d, val in _extract_history_daily_values(
+                hist_map.get(weight_eid, []),
+                start_d=hist_start_d,
+                end_d=end_d,
+                unit=w_unit,
+                converter=_convert_weight_value,
+                take_max=False,
+            ).items():
+                if d not in persisted_weight_dates:
+                    w_day[d] = val
+
+        if bf_eid and bf_eid in history_entity_set and bf_eid in hist_map:
+            for d, val in _extract_history_daily_values(
+                hist_map.get(bf_eid, []),
+                start_d=hist_start_d,
+                end_d=end_d,
+                unit=None,
+                converter=_convert_body_fat_value,
+                take_max=False,
+            ).items():
+                if d not in persisted_bf_dates:
+                    b_day[d] = val
+
+        if active_eid and active_eid in history_entity_set and active_eid in hist_map:
+            for d, val in _extract_history_daily_values(
+                hist_map.get(active_eid, []),
+                start_d=hist_start_d,
+                end_d=end_d,
+                unit=a_unit,
+                converter=_convert_energy_value,
+                take_max=True,
+            ).items():
+                if d not in persisted_active_dates:
+                    a_day.setdefault(d, val)
+
+        if total_eid and total_eid in history_entity_set and total_eid in hist_map:
+            for d, val in _extract_history_daily_values(
+                hist_map.get(total_eid, []),
+                start_d=hist_start_d,
+                end_d=end_d,
+                unit=t_unit,
+                converter=_convert_energy_value,
+                take_max=True,
+            ).items():
+                if d not in persisted_total_dates:
+                    t_day.setdefault(d, val)
+
+        if steps_eid and steps_eid in history_entity_set and steps_eid in hist_map:
+            for d, val in _extract_history_daily_values(
+                hist_map.get(steps_eid, []),
+                start_d=hist_start_d,
+                end_d=end_d,
+                unit=None,
+                converter=_convert_steps_value,
+                take_max=True,
+            ).items():
+                if d not in persisted_steps_dates:
+                    s_day.setdefault(d, val)
+
+        return w_day, b_day, a_day, t_day, s_day
 
     try:
-        stats_map, hist_map = await recorder_inst.async_add_executor_job(_query_recorder)
+        (
+            weight_by_day,
+            bf_by_day,
+            active_by_day,
+            total_by_day,
+            steps_by_day,
+        ) = await recorder_inst.async_add_executor_job(_query_recorder)
     except Exception as exc:  # noqa: BLE001
         log_event(
             _LOGGER,
@@ -332,119 +548,9 @@ async def async_backfill_biometrics_from_recorder(
             person_id=profile.person_id,
             error_type=type(exc).__name__,
         )
-        return 0
+        return 0, 0, False
 
-    weight_by_day: dict[date, float] = {}
-    bf_by_day: dict[date, float] = {}
-    active_by_day: dict[date, float] = {}
-    total_by_day: dict[date, float] = {}
-    steps_by_day: dict[date, int] = {}
-
-    if m.weight_entity:
-        w_unit = _unit_for_entity(hass, m.weight_entity)
-        weight_by_day.update(
-            _extract_measurement_series(
-                stats_map.get(m.weight_entity, []),
-                start_d=start_d,
-                end_d=end_d,
-                unit=w_unit,
-                converter=_convert_weight_value,
-            )
-        )
-        weight_by_day.update(
-            _extract_history_daily_values(
-                hist_map.get(m.weight_entity, []),
-                start_d=hist_start_d,
-                end_d=end_d,
-                unit=w_unit,
-                converter=_convert_weight_value,
-                take_max=False,
-            )
-        )
-
-    if m.body_fat_entity:
-        bf_by_day.update(
-            _extract_measurement_series(
-                stats_map.get(m.body_fat_entity, []),
-                start_d=start_d,
-                end_d=end_d,
-                unit=None,
-                converter=_convert_body_fat_value,
-            )
-        )
-        bf_by_day.update(
-            _extract_history_daily_values(
-                hist_map.get(m.body_fat_entity, []),
-                start_d=hist_start_d,
-                end_d=end_d,
-                unit=None,
-                converter=_convert_body_fat_value,
-                take_max=False,
-            )
-        )
-
-    if m.active_kcal_entity:
-        a_unit = _unit_for_entity(hass, m.active_kcal_entity)
-        active_by_day.update(
-            _extract_daily_total_series(
-                stats_map.get(m.active_kcal_entity, []),
-                start_d=start_d,
-                end_d=end_d,
-                unit=a_unit,
-                converter=_convert_energy_value,
-            )
-        )
-        for d, val in _extract_history_daily_values(
-            hist_map.get(m.active_kcal_entity, []),
-            start_d=hist_start_d,
-            end_d=end_d,
-            unit=a_unit,
-            converter=_convert_energy_value,
-            take_max=True,
-        ).items():
-            active_by_day.setdefault(d, val)
-
-    if m.total_kcal_entity:
-        t_unit = _unit_for_entity(hass, m.total_kcal_entity)
-        total_by_day.update(
-            _extract_daily_total_series(
-                stats_map.get(m.total_kcal_entity, []),
-                start_d=start_d,
-                end_d=end_d,
-                unit=t_unit,
-                converter=_convert_energy_value,
-            )
-        )
-        for d, val in _extract_history_daily_values(
-            hist_map.get(m.total_kcal_entity, []),
-            start_d=hist_start_d,
-            end_d=end_d,
-            unit=t_unit,
-            converter=_convert_energy_value,
-            take_max=True,
-        ).items():
-            total_by_day.setdefault(d, val)
-
-    if m.steps_entity:
-        steps_by_day.update(
-            _extract_daily_total_series(
-                stats_map.get(m.steps_entity, []),
-                start_d=start_d,
-                end_d=end_d,
-                unit=None,
-                converter=_convert_steps_value,
-            )
-        )
-        for d, val in _extract_history_daily_values(
-            hist_map.get(m.steps_entity, []),
-            start_d=hist_start_d,
-            end_d=end_d,
-            unit=None,
-            converter=_convert_steps_value,
-            take_max=True,
-        ).items():
-            steps_by_day.setdefault(d, val)
-
+    complete = not incomplete
     all_dates = sorted(
         set(weight_by_day)
         | set(bf_by_day)
@@ -453,7 +559,7 @@ async def async_backfill_biometrics_from_recorder(
         | set(steps_by_day)
     )
     if not all_dates:
-        return 0
+        return 0, 0, complete
 
     to_backfill = [
         BiometricSnapshot(
@@ -487,6 +593,24 @@ async def async_backfill_biometrics_from_recorder(
         person_id=profile.person_id,
         days_written=written,
         emas_updated=len(changed_emas),
+        complete=complete,
+    )
+    return written, len(changed_emas), complete
+
+
+async def async_backfill_biometrics_from_recorder(
+    hass: HomeAssistant,
+    runtime: DomainRuntime,
+    profile: PersonProfile,
+    *,
+    days: int = 90,
+    today: date | None = None,
+) -> int:
+    """Backfill past completed days from HA Recorder statistics & history, then update EMAs."""
+    written, _emas_updated, _complete = (
+        await _async_backfill_biometrics_from_recorder_detailed(
+            hass, runtime, profile, days=days, today=today
+        )
     )
     return written
 
@@ -505,11 +629,14 @@ async def async_ensure_biometrics_backfilled(
     async with person_rt.backfill_lock:
         if person_rt.backfilled_days >= target_days:
             return 0
-        written = await async_backfill_biometrics_from_recorder(
-            hass, runtime, person_rt.profile, days=target_days
+        written, emas_updated, complete = (
+            await _async_backfill_biometrics_from_recorder_detailed(
+                hass, runtime, person_rt.profile, days=target_days
+            )
         )
-        person_rt.backfilled_days = target_days
-        if written > 0:
+        if complete:
+            person_rt.backfilled_days = target_days
+        if written > 0 or emas_updated > 0:
             await person_rt.coordinator.async_refresh()
         return written
 

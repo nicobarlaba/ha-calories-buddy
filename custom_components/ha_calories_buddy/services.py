@@ -76,10 +76,16 @@ def _resolve_target_person(
 
 
 async def _refresh_person(
-    hass: HomeAssistant, person_id: str, reason: str = "service"
+    hass: HomeAssistant,
+    person_id: str,
+    reason: str = "service",
+    *,
+    refresh_coordinator: bool = True,
 ) -> None:
     runtime: DomainRuntime = hass.data[DOMAIN]
-    await runtime.async_notify_person_updated(person_id, reason)
+    await runtime.async_notify_person_updated(
+        person_id, reason, refresh_coordinator=refresh_coordinator
+    )
 
 
 async def _require_targets(
@@ -478,7 +484,9 @@ def async_register_services(hass: HomeAssistant) -> None:
             )
         except Exception as exc:
             raise HomeAssistantError(str(exc)) from exc
-        await _refresh_person(hass, profile.person_id)
+        await _refresh_person(
+            hass, profile.person_id, "service_save_recipe", refresh_coordinator=False
+        )
         return {"recipe": recipe.model_dump(mode="json")}
 
     async def handle_delete_recipe(call: ServiceCall) -> dict[str, Any]:
@@ -488,7 +496,12 @@ def async_register_services(hass: HomeAssistant) -> None:
             str(call.data["recipe_id"])
         )
         if deleted:
-            await _refresh_person(hass, profile.person_id)
+            await _refresh_person(
+                hass,
+                profile.person_id,
+                "service_delete_recipe",
+                refresh_coordinator=False,
+            )
         return {"deleted": deleted}
 
     async def handle_create_shopping_draft(call: ServiceCall) -> dict[str, Any]:
@@ -514,7 +527,12 @@ def async_register_services(hass: HomeAssistant) -> None:
         draft = await runtime.shopping_service.generate_draft(
             profile, profiles, start_d, end_d
         )
-        await _refresh_person(hass, profile.person_id, "service_create_shopping_draft")
+        await _refresh_person(
+            hass,
+            profile.person_id,
+            "service_create_shopping_draft",
+            refresh_coordinator=False,
+        )
         return {"draft": draft.model_dump(mode="json")}
 
     async def handle_commit_shopping_draft(call: ServiceCall) -> dict[str, Any]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.core import HomeAssistant
@@ -24,8 +25,10 @@ from custom_components.ha_calories_buddy.const import (
     CONF_MEAL_SLOTS,
     CONF_PERSON_ID,
     CONF_SEX,
+    CONF_STEPS_ENTITY,
     CONF_TARGET_MODE,
     CONF_TDEE_ENGINE,
+    CONF_TOTAL_KCAL_ENTITY,
     CONF_WEEKLY_RATE_KG,
     CONF_WEIGHT_ENTITY,
     DOMAIN,
@@ -331,3 +334,95 @@ async def test_sensors_unit_conversion_unavailable_fallback_and_calendars(
     cal_after = events_after_offplan[marco_cals[0].entity_id]["events"]
     assert not any("Salmone al forno" in ev["summary"] for ev in cal_after)
     assert any("🍽️" in ev["summary"] and "Cena" in ev["summary"] for ev in cal_after)
+
+
+async def test_coordinator_listener_filtering_and_attribute_guard(
+    hass: HomeAssistant,
+) -> None:
+    """Verify steps, attribute-only sensor updates, and STATIC wearable sensors do not trigger refreshes."""
+    hass.states.async_set("sensor.static_weight", "75.0", {"unit_of_measurement": "kg", "battery": 90})
+    hass.states.async_set("sensor.static_steps", "4000", {})
+    hass.states.async_set("sensor.static_active", "250", {"unit_of_measurement": "kcal"})
+    hass.states.async_set("sensor.static_total", "1900", {"unit_of_measurement": "kcal"})
+
+    hass.states.async_set("sensor.wear_weight", "80.0", {"unit_of_measurement": "kg"})
+    hass.states.async_set("sensor.wear_steps", "5000", {})
+    hass.states.async_set("sensor.wear_active", "300", {"unit_of_measurement": "kcal"})
+
+    await setup_hub_and_persons(
+        hass,
+        persons=[
+            {
+                CONF_PERSON_ID: "person_static",
+                CONF_DISPLAY_NAME: "StaticUser",
+                CONF_TDEE_ENGINE: "static",
+                CONF_WEIGHT_ENTITY: "sensor.static_weight",
+                CONF_STEPS_ENTITY: "sensor.static_steps",
+                CONF_ACTIVE_KCAL_ENTITY: "sensor.static_active",
+                CONF_TOTAL_KCAL_ENTITY: "sensor.static_total",
+            },
+            {
+                CONF_PERSON_ID: "person_wear",
+                CONF_DISPLAY_NAME: "WearUser",
+                CONF_TDEE_ENGINE: "wearable_dynamic",
+                CONF_WEIGHT_ENTITY: "sensor.wear_weight",
+                CONF_STEPS_ENTITY: "sensor.wear_steps",
+                CONF_ACTIVE_KCAL_ENTITY: "sensor.wear_active",
+            },
+        ],
+    )
+    runtime: DomainRuntime = hass.data[DOMAIN]
+    static_coord = runtime.persons["person_static"].coordinator
+    wear_coord = runtime.persons["person_wear"].coordinator
+
+    with (
+        patch.object(
+            static_coord,
+            "async_request_refresh",
+            new=AsyncMock(wraps=static_coord.async_request_refresh),
+        ) as static_refresh_spy,
+        patch.object(
+            wear_coord,
+            "async_request_refresh",
+            new=AsyncMock(wraps=wear_coord.async_request_refresh),
+        ) as wear_refresh_spy,
+    ):
+        # 1. Steps changes never trigger coordinator refreshes
+        hass.states.async_set("sensor.static_steps", "6200", {})
+        hass.states.async_set("sensor.wear_steps", "7800", {})
+        await hass.async_block_till_done()
+        assert static_refresh_spy.call_count == 0
+        assert wear_refresh_spy.call_count == 0
+
+        # 2. Attribute-only change on weight sensor does not trigger refresh
+        hass.states.async_set(
+            "sensor.static_weight",
+            "75.0",
+            {"unit_of_measurement": "kg", "battery": 85},
+        )
+        await hass.async_block_till_done()
+        assert static_refresh_spy.call_count == 0
+
+        # 3. STATIC mode ignores active_kcal and total_kcal state changes
+        hass.states.async_set("sensor.static_active", "550", {"unit_of_measurement": "kcal"})
+        hass.states.async_set("sensor.static_total", "2300", {"unit_of_measurement": "kcal"})
+        await hass.async_block_till_done()
+        assert static_refresh_spy.call_count == 0
+
+        # 4. Real state change on weight DOES trigger refresh
+        hass.states.async_set(
+            "sensor.static_weight",
+            "74.6",
+            {"unit_of_measurement": "kg", "battery": 85},
+        )
+        await hass.async_block_till_done()
+        assert static_refresh_spy.call_count == 1
+        assert static_coord.data is not None
+        assert static_coord.data.weight_kg == pytest.approx(74.6)
+
+        # 5. WEARABLE_DYNAMIC mode DOES react to active_kcal state change
+        hass.states.async_set("sensor.wear_active", "620", {"unit_of_measurement": "kcal"})
+        await hass.async_block_till_done()
+        assert wear_refresh_spy.call_count == 1
+        assert wear_coord.data is not None
+        assert wear_coord.data.active_kcal == pytest.approx(620.0)

@@ -888,7 +888,9 @@ class ManageShoppingListTool(llm.Tool):
                     today + timedelta(days=days - 1),
                 )
                 await runtime.async_notify_person_updated(
-                    profile.person_id, "assist_shopping_generate"
+                    profile.person_id,
+                    "assist_shopping_generate",
+                    refresh_coordinator=False,
                 )
                 return llm.ToolResult(
                     data={
@@ -950,7 +952,9 @@ class ManageShoppingListTool(llm.Tool):
                     cur_draft.draft_id, new_item
                 )
                 await runtime.async_notify_person_updated(
-                    profile.person_id, "assist_shopping_add"
+                    profile.person_id,
+                    "assist_shopping_add",
+                    refresh_coordinator=False,
                 )
                 return llm.ToolResult(
                     data={

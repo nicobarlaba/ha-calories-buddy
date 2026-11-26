@@ -146,11 +146,18 @@ class DomainRuntime:
         cfg = self.get_effective_llm_config(profile)
         return cfg.provider not in ("", LLM_PROVIDER_NONE, "disabled")
 
-    async def async_notify_person_updated(self, person_id: str, reason: str) -> None:
-        """Refresh coordinator state synchronously and broadcast a live UI update event."""
-        person_rt = self.persons.get(person_id)
-        if person_rt is not None:
-            await person_rt.coordinator.async_refresh()
+    async def async_notify_person_updated(
+        self,
+        person_id: str,
+        reason: str,
+        *,
+        refresh_coordinator: bool = True,
+    ) -> None:
+        """Optionally refresh coordinator state and broadcast a live UI update event."""
+        if refresh_coordinator:
+            person_rt = self.persons.get(person_id)
+            if person_rt is not None:
+                await person_rt.coordinator.async_refresh()
         self.hass.bus.async_fire(
             EVENT_DATA_UPDATED,
             {"person_id": person_id, "reason": reason},

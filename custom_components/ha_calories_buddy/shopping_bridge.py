@@ -91,7 +91,9 @@ async def async_commit_draft_to_todo(
 
     committed = await runtime.shopping_repo.mark_draft_committed(draft.draft_id)
     await runtime.async_notify_person_updated(
-        profile.person_id, "shopping_draft_committed"
+        profile.person_id,
+        "shopping_draft_committed",
+        refresh_coordinator=False,
     )
     log_event(
         _LOGGER,

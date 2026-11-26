@@ -521,7 +521,10 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         deleted = await runtime.meal_repo.soft_delete_meal(
             profile.person_id, msg["log_id"]
         )
-        await runtime.async_notify_person_updated(profile.person_id, "ws_delete_meal")
+        if deleted:
+            await runtime.async_notify_person_updated(
+                profile.person_id, "ws_delete_meal"
+            )
         connection.send_result(msg["id"], {"deleted": deleted})
 
     @websocket_command(
@@ -544,7 +547,10 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         restored = await runtime.meal_repo.restore_meal(
             profile.person_id, msg["log_id"]
         )
-        await runtime.async_notify_person_updated(profile.person_id, "ws_restore_meal")
+        if restored:
+            await runtime.async_notify_person_updated(
+                profile.person_id, "ws_restore_meal"
+            )
         connection.send_result(msg["id"], {"restored": restored})
 
     @websocket_command(
@@ -1239,6 +1245,28 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
 
     @websocket_command(
         {
+            "type": f"{DOMAIN}/delete_meal_feedback",
+            vol.Optional("person_id"): str,
+            vol.Required("feedback_id"): str,
+        }
+    )
+    @async_response
+    async def ws_delete_meal_feedback(
+        hass: HomeAssistant,
+        connection: ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        runtime: DomainRuntime = hass.data[DOMAIN]
+        profile = _resolve_ws_person(hass, connection, msg)
+        if profile is None:
+            return
+        deleted = await runtime.preference_repo.delete_feedback(
+            profile.person_id, str(msg["feedback_id"])
+        )
+        connection.send_result(msg["id"], {"deleted": deleted})
+
+    @websocket_command(
+        {
             "type": f"{DOMAIN}/list_recipes",
             vol.Optional("person_id"): str,
             vol.Optional("query", default=""): str,
@@ -1318,7 +1346,7 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
             connection.send_error(msg["id"], "save_recipe_failed", str(exc))
             return
         await runtime.async_notify_person_updated(
-            profile.person_id, "ws_save_recipe"
+            profile.person_id, "ws_save_recipe", refresh_coordinator=False
         )
         connection.send_result(msg["id"], {"recipe": recipe.model_dump(mode="json")})
 
@@ -1342,7 +1370,7 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         deleted = await runtime.recipe_service.delete_recipe(str(msg["recipe_id"]))
         if deleted:
             await runtime.async_notify_person_updated(
-                profile.person_id, "ws_delete_recipe"
+                profile.person_id, "ws_delete_recipe", refresh_coordinator=False
             )
         connection.send_result(msg["id"], {"deleted": deleted})
 
@@ -1440,7 +1468,9 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
             profile, profiles, start_d, end_d
         )
         await runtime.async_notify_person_updated(
-            profile.person_id, "ws_generate_shopping_draft"
+            profile.person_id,
+            "ws_generate_shopping_draft",
+            refresh_coordinator=False,
         )
         connection.send_result(
             msg["id"],
@@ -1839,6 +1869,7 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
         ws_upsert_preference,
         ws_delete_preference,
         ws_set_meal_feedback,
+        ws_delete_meal_feedback,
         ws_list_recipes,
         ws_save_recipe,
         ws_delete_recipe,

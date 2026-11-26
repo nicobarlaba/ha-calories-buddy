@@ -8,8 +8,9 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
-from homeassistant.core import Event, HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.start import async_at_started
 from homeassistant.util import slugify
 
 from custom_components.ha_calories_buddy.biometrics_backfill import (
@@ -465,7 +466,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         person_rt.profile = updated_profile
                         person_rt.coordinator.profile = updated_profile
                         await runtime.profile_repo.upsert_person(updated_profile)
-            await person_rt.coordinator.async_request_refresh()
+                        await person_rt.coordinator.async_request_refresh()
         log_event(_LOGGER, logging.INFO, "hub_entry_loaded", entry_id=entry.entry_id)
         return True
 
@@ -481,6 +482,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator = PersonNutritionCoordinator(hass, runtime, profile)
     await coordinator.async_config_entry_first_refresh()
     coordinator.setup_listeners()
+    entry.async_on_unload(coordinator.async_shutdown)
 
     person_rt = PersonRuntimeData(
         entry_id=entry.entry_id,
@@ -492,9 +494,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runtime.persons[profile.person_id] = person_rt
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    hass.async_create_task(
-        async_ensure_biometrics_backfilled(hass, runtime, person_rt, days=90)
-    )
+
+    @callback
+    def _schedule_backfill(_hass: HomeAssistant) -> None:
+        entry.async_create_background_task(
+            hass,
+            async_ensure_biometrics_backfilled(hass, runtime, person_rt, days=90),
+            name=f"{DOMAIN}_backfill_{profile.person_id}",
+        )
+
+    entry.async_on_unload(async_at_started(hass, _schedule_backfill))
     log_event(
         _LOGGER,
         logging.INFO,

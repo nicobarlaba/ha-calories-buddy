@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time as time_mod
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -48,6 +50,8 @@ from custom_components.ha_calories_buddy.runtime import DomainRuntime
 
 _LOGGER = get_logger(__name__)
 INVALID_STATES = frozenset({"unknown", "unavailable", "none", ""})
+_CALENDAR_CACHE_TTL_S = 900.0
+_CALENDAR_FETCH_TIMEOUT_S = 5.0
 
 
 @dataclass
@@ -275,34 +279,67 @@ class PersonNutritionCoordinator(DataUpdateCoordinator[PersonDashboardState]):
             name=f"{DOMAIN}_{profile.person_id}",
             update_interval=timedelta(minutes=15),
             request_refresh_debouncer=Debouncer(
-                hass, _LOGGER, cooldown=0.0, immediate=True
+                hass, _LOGGER, cooldown=2.5, immediate=True
             ),
         )
         self.runtime = runtime
         self.profile = profile
         self._unsubs: list[Callable[[], None]] = []
+        self._calendar_cache_key: tuple[str, date] | None = None
+        self._calendar_cache_ts: float = 0.0
+        self._calendar_cache_value: (
+            tuple[
+                list[ScheduledCalendarWorkout],
+                dict[date, list[ScheduledCalendarWorkout]],
+            ]
+            | None
+        ) = None
+
+    def invalidate_calendar_cache(self) -> None:
+        """Clear cached workout calendar events so the next refresh fetches fresh data."""
+        self._calendar_cache_key = None
+        self._calendar_cache_ts = 0.0
+        self._calendar_cache_value = None
 
     def setup_listeners(self) -> None:
         """Subscribe to mapped HA biometric entities and daily rollover timers."""
         self._clear_listeners()
         mappings = self.profile.entity_mappings
-        watched = [
-            ent
-            for ent in (
-                mappings.weight_entity,
-                mappings.body_fat_entity,
-                mappings.active_kcal_entity,
-                mappings.total_kcal_entity,
-                mappings.steps_entity,
-                mappings.workout_calendar_entity,
-                mappings.activities_entity,
-            )
-            if ent
+        watched_candidates: list[str | None] = [
+            mappings.weight_entity,
+            mappings.body_fat_entity,
+            mappings.workout_calendar_entity,
+            mappings.activities_entity,
         ]
+        if self.profile.tdee_engine != TDEEEngineType.STATIC:
+            watched_candidates.extend(
+                (mappings.active_kcal_entity, mappings.total_kcal_entity)
+            )
+        watched = list(dict.fromkeys(ent for ent in watched_candidates if ent))
         if watched:
 
             @callback
-            def _on_entity_change(_event: Event[EventStateChangedData]) -> None:
+            def _on_entity_change(event: Event[EventStateChangedData]) -> None:
+                entity_id = event.data.get("entity_id")
+                old_state = event.data.get("old_state")
+                new_state = event.data.get("new_state")
+                cur_mappings = self.profile.entity_mappings
+                if (
+                    cur_mappings.workout_calendar_entity
+                    and entity_id == cur_mappings.workout_calendar_entity
+                ):
+                    self.invalidate_calendar_cache()
+                if (
+                    entity_id
+                    not in (
+                        cur_mappings.activities_entity,
+                        cur_mappings.workout_calendar_entity,
+                    )
+                    and old_state is not None
+                    and new_state is not None
+                    and old_state.state == new_state.state
+                ):
+                    return
                 self.hass.async_create_task(self.async_request_refresh())
 
             self._unsubs.append(
@@ -344,22 +381,34 @@ class PersonNutritionCoordinator(DataUpdateCoordinator[PersonDashboardState]):
             return [], {}
         if not self.hass.services.has_service("calendar", "get_events"):
             return [], {}
+
+        cache_key = (cal_entity, today)
+        now_mono = time_mod.monotonic()
+        if (
+            self._calendar_cache_key == cache_key
+            and self._calendar_cache_value is not None
+            and (now_mono - self._calendar_cache_ts) < _CALENDAR_CACHE_TTL_S
+        ):
+            cached_flat, cached_by_date = self._calendar_cache_value
+            return list(cached_flat), {k: list(v) for k, v in cached_by_date.items()}
+
         start_dt = datetime.combine(today, time.min, tzinfo=dt_util.DEFAULT_TIME_ZONE)
         end_dt = datetime.combine(
             today + timedelta(days=6), time.max, tzinfo=dt_util.DEFAULT_TIME_ZONE
         )
         try:
-            resp = await self.hass.services.async_call(
-                "calendar",
-                "get_events",
-                {
-                    "entity_id": cal_entity,
-                    "start_date_time": start_dt.isoformat(),
-                    "end_date_time": end_dt.isoformat(),
-                },
-                blocking=True,
-                return_response=True,
-            )
+            async with asyncio.timeout(_CALENDAR_FETCH_TIMEOUT_S):
+                resp = await self.hass.services.async_call(
+                    "calendar",
+                    "get_events",
+                    {
+                        "entity_id": cal_entity,
+                        "start_date_time": start_dt.isoformat(),
+                        "end_date_time": end_dt.isoformat(),
+                    },
+                    blocking=True,
+                    return_response=True,
+                )
         except Exception as exc:  # noqa: BLE001
             log_event(
                 _LOGGER,
@@ -368,6 +417,12 @@ class PersonNutritionCoordinator(DataUpdateCoordinator[PersonDashboardState]):
                 entity_id=cal_entity,
                 error_type=type(exc).__name__,
             )
+            if (
+                self._calendar_cache_key == cache_key
+                and self._calendar_cache_value is not None
+            ):
+                stale_flat, stale_by_date = self._calendar_cache_value
+                return list(stale_flat), {k: list(v) for k, v in stale_by_date.items()}
             return [], {}
 
         flat: list[ScheduledCalendarWorkout] = []
@@ -404,6 +459,12 @@ class PersonNutritionCoordinator(DataUpdateCoordinator[PersonDashboardState]):
             )
             flat.append(item)
             by_date.setdefault(ev_date, []).append(item)
+        self._calendar_cache_key = cache_key
+        self._calendar_cache_ts = time_mod.monotonic()
+        self._calendar_cache_value = (
+            list(flat),
+            {k: list(v) for k, v in by_date.items()},
+        )
         return flat, by_date
 
     async def _async_update_data(self) -> PersonDashboardState:

@@ -13,6 +13,7 @@ from pytest_homeassistant_custom_component.typing import WebSocketGenerator
 
 from custom_components.ha_calories_buddy.biometrics_backfill import (
     async_backfill_biometrics_from_recorder,
+    async_ensure_biometrics_backfilled,
 )
 from custom_components.ha_calories_buddy.const import (
     CONF_ACTIVITIES_ENTITY,
@@ -579,3 +580,203 @@ async def test_recorder_biometric_backfill_dedup_conversions_and_ema(
     assert by_date[d3].weight_kg == pytest.approx(80.74, abs=0.05)  # 178 lb extracted from min/max
     assert by_date[d2].weight_kg == pytest.approx(80.01, abs=0.05)  # Exact history 176.4 lb
     assert by_date[d2].weight_ema_kg is not None
+
+
+async def test_workout_calendar_cache_hit_timeout_fallback_and_invalidation(
+    hass: HomeAssistant,
+) -> None:
+    """Verify workout calendar events are cached for 15 min, preserve stale data on failure, and invalidate on entity change."""
+    today = dt_util.now().date()
+    today_iso = today.isoformat()
+    hass.states.async_set("calendar.garmin_cache", "off")
+
+    cal_calls: list[dict[str, object]] = []
+    cal_mode = {"mode": "workout"}
+
+    async def handle_cal_get_events(call: object) -> dict[str, object]:
+        cal_calls.append(dict(getattr(call, "data", {})))
+        if cal_mode["mode"] == "error":
+            raise TimeoutError("calendar backend timeout")
+        if cal_mode["mode"] == "empty":
+            return {"calendar.garmin_cache": {"events": []}}
+        return {
+            "calendar.garmin_cache": {
+                "events": [
+                    {
+                        "summary": "Tempo Run",
+                        "start": f"{today_iso}T07:00:00",
+                        "end": f"{today_iso}T08:00:00",
+                        "description": "10km tempo",
+                    }
+                ]
+            }
+        }
+
+    hass.services.async_register(
+        "calendar",
+        "get_events",
+        handle_cal_get_events,
+        supports_response=True,  # type: ignore[arg-type]
+    )
+
+    await setup_hub_and_persons(
+        hass,
+        persons=[
+            {
+                CONF_PERSON_ID: "person_cal_cache",
+                CONF_DISPLAY_NAME: "Luca",
+                CONF_HA_PERSON_ENTITY: "person.luca",
+                CONF_WORKOUT_CALENDAR_ENTITY: "calendar.garmin_cache",
+            }
+        ],
+    )
+    # Re-attach stub after HA's built-in calendar platform registration
+    hass.services.async_register(
+        "calendar",
+        "get_events",
+        handle_cal_get_events,
+        supports_response=True,  # type: ignore[arg-type]
+    )
+
+    runtime: DomainRuntime = hass.data[DOMAIN]
+    coord = runtime.persons["person_cal_cache"].coordinator
+    assert len(cal_calls) == 1
+    assert coord.data is not None and coord.data.is_training_day is True
+
+    # Immediate refresh hits the 900s cache -> no extra calendar.get_events call
+    await coord.async_refresh()
+    assert len(cal_calls) == 1
+    assert coord.data.is_training_day is True
+
+    # Expired TTL + failing backend returns stale cached workout and does NOT cache the error
+    coord._calendar_cache_ts -= 1000.0
+    cal_mode["mode"] = "error"
+    await coord.async_refresh()
+    assert len(cal_calls) == 2
+    assert coord.data.is_training_day is True
+
+    # Next refresh retries immediately (failure was not cached) and succeeds with fresh empty result
+    cal_mode["mode"] = "empty"
+    await coord.async_refresh()
+    assert len(cal_calls) == 3
+    assert coord.data.is_training_day is False
+
+    # Restore workout in backend; state change on workout_calendar_entity invalidates cache and refreshes
+    cal_mode["mode"] = "workout"
+    hass.states.async_set("calendar.garmin_cache", "on", {"message": "Tempo Run"})
+    await hass.async_block_till_done()
+    assert len(cal_calls) == 4
+    assert coord.data.is_training_day is True
+
+
+async def test_backfill_skips_unloaded_unit_sensitive_entities_without_latching(
+    hass: HomeAssistant,
+) -> None:
+    """Verify backfill skips unloaded unit-sensitive entities so imperial/kJ data is never corrupted and backfilled_days is not latched."""
+    await setup_hub_and_persons(
+        hass,
+        persons=[
+            {
+                CONF_PERSON_ID: "person_unloaded",
+                CONF_DISPLAY_NAME: "Sara",
+                CONF_HA_PERSON_ENTITY: "person.sara",
+                CONF_WEIGHT_ENTITY: "sensor.sara_weight_lb",
+                CONF_TOTAL_KCAL_ENTITY: "sensor.sara_total_kj",
+                CONF_STEPS_ENTITY: "sensor.sara_steps",
+            }
+        ],
+    )
+    runtime: DomainRuntime = hass.data[DOMAIN]
+    person_rt = runtime.persons["person_unloaded"]
+    # Only steps entity is loaded; unit-sensitive weight/total_kcal are NOT in hass.states yet
+    hass.states.async_set("sensor.sara_steps", "7500", {})
+
+    today = dt_util.now().date()
+    d2 = today - timedelta(days=2)
+
+    def _ts(d: object) -> float:
+        return datetime(d.year, d.month, d.day, 12, 0, tzinfo=dt_util.DEFAULT_TIME_ZONE).timestamp()  # type: ignore[attr-defined]
+
+    stats_payload = {
+        "sensor.sara_weight_lb": [
+            {"start": _ts(d2), "mean": 150.0, "min": 150.0, "max": 150.0},
+        ],
+        "sensor.sara_total_kj": [
+            {"start": _ts(d2), "state": 8368.0, "change": 8368.0},
+        ],
+        "sensor.sara_steps": [
+            {"start": _ts(d2), "state": 7500.0, "change": 7500.0},
+        ],
+    }
+
+    queried_stat_entities: list[set[str]] = []
+
+    def _fake_stats(
+        _hass: object,
+        _start: object,
+        _end: object,
+        entity_ids: set[str],
+        *_args: object,
+    ) -> dict[str, list[dict[str, float]]]:
+        queried_stat_entities.append(set(entity_ids))
+        return {k: v for k, v in stats_payload.items() if k in entity_ids}
+
+    fake_recorder = MagicMock()
+
+    async def _run_job(fn: object, *args: object) -> object:
+        return fn(*args)  # type: ignore[operator]
+
+    fake_recorder.async_add_executor_job = _run_job
+    hass.config.components.add("recorder")
+
+    with (
+        patch("homeassistant.helpers.recorder.get_instance", return_value=fake_recorder),
+        patch(
+            "homeassistant.components.recorder.statistics.statistics_during_period",
+            side_effect=_fake_stats,
+        ),
+        patch(
+            "homeassistant.components.recorder.history.get_significant_states",
+            return_value={},
+        ),
+    ):
+        written_first = await async_ensure_biometrics_backfilled(
+            hass, runtime, person_rt, days=14
+        )
+
+    assert written_first == 1
+    assert queried_stat_entities == [{"sensor.sara_steps"}]
+    assert person_rt.backfilled_days == 0  # Incomplete -> MUST NOT latch!
+
+    snaps_first = await runtime.profile_repo.get_biometric_snapshots_range(
+        "person_unloaded", today - timedelta(days=5), today
+    )
+    by_date_first = {s.snap_date: s for s in snaps_first}
+    assert by_date_first[d2].steps == 7500
+    assert by_date_first[d2].weight_kg is None
+    assert by_date_first[d2].total_kcal is None
+
+    # Once unit-sensitive entities load with lb/kJ units, backfill completes and latches cleanly
+    hass.states.async_set("sensor.sara_weight_lb", "150", {"unit_of_measurement": "lb"})
+    hass.states.async_set("sensor.sara_total_kj", "8368", {"unit_of_measurement": "kJ"})
+
+    with (
+        patch("homeassistant.helpers.recorder.get_instance", return_value=fake_recorder),
+        patch(
+            "homeassistant.components.recorder.statistics.statistics_during_period",
+            side_effect=_fake_stats,
+        ),
+        patch(
+            "homeassistant.components.recorder.history.get_significant_states",
+            return_value={},
+        ),
+    ):
+        await async_ensure_biometrics_backfilled(hass, runtime, person_rt, days=14)
+
+    assert person_rt.backfilled_days == 14
+    snaps_second = await runtime.profile_repo.get_biometric_snapshots_range(
+        "person_unloaded", today - timedelta(days=5), today
+    )
+    by_date_second = {s.snap_date: s for s in snaps_second}
+    assert by_date_second[d2].weight_kg == pytest.approx(68.04, abs=0.05)  # 150 lb -> kg
+    assert by_date_second[d2].total_kcal == pytest.approx(2000.0, abs=1.0)  # 8368 kJ -> kcal
