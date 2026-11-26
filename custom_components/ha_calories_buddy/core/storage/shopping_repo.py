@@ -22,8 +22,24 @@ class ShoppingRepository:
 
     async def save_draft(self, draft: ShoppingDraft) -> ShoppingDraft:
         """Persist a new ShoppingDraft atomically, superseding prior uncommitted drafts."""
-        now_iso = datetime.now(UTC).isoformat()
+        now_dt = datetime.now(UTC)
+        now_iso = now_dt.isoformat()
         scope_json = json.dumps(draft.scope_person_ids)
+        normalized_status = draft.status or "draft"
+        normalized_items = [
+            item.model_copy(
+                update={
+                    "draft_id": draft.draft_id,
+                    "quantity": float(item.quantity),
+                    "unit": item.unit or "g",
+                    "category": item.category or "other",
+                    "aisle": item.aisle or "other",
+                    "checked": bool(item.checked),
+                    "source_meals": list(item.source_meals),
+                }
+            )
+            for item in draft.items
+        ]
         async with self._db.transaction() as conn:
             await conn.execute(
                 """
@@ -47,34 +63,44 @@ class ShoppingRepository:
                     draft.start_date.isoformat() if draft.start_date else None,
                     draft.end_date.isoformat() if draft.end_date else None,
                     scope_json,
-                    draft.status,
+                    normalized_status,
                     draft.created_at.isoformat(),
                     now_iso,
                 ),
             )
-            for item in draft.items:
-                await conn.execute(
+            if normalized_items:
+                await conn.executemany(
                     """
                     INSERT INTO shopping_draft_items (
                         draft_item_id, draft_id, food_id, label, brand,
                         quantity, unit, category, aisle, checked, source_meals_json
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (
-                        item.draft_item_id,
-                        draft.draft_id,
-                        item.food_id,
-                        item.label,
-                        item.brand,
-                        float(item.quantity),
-                        item.unit,
-                        item.category,
-                        item.aisle,
-                        1 if item.checked else 0,
-                        json.dumps(item.source_meals),
-                    ),
+                    [
+                        (
+                            item.draft_item_id,
+                            draft.draft_id,
+                            item.food_id,
+                            item.label,
+                            item.brand,
+                            item.quantity,
+                            item.unit,
+                            item.category,
+                            item.aisle,
+                            1 if item.checked else 0,
+                            json.dumps(item.source_meals),
+                        )
+                        for item in normalized_items
+                    ],
                 )
-        return await self.get_draft(draft.draft_id) or draft
+        return draft.model_copy(
+            update={
+                "scope_person_ids": list(draft.scope_person_ids),
+                "status": normalized_status,
+                "updated_at": now_dt,
+                "items": normalized_items,
+            }
+        )
 
     async def get_latest_draft(
         self, person_id: str, include_committed: bool = False
@@ -175,10 +201,13 @@ class ShoppingRepository:
     ) -> ShoppingDraft | None:
         """Append a new item to an existing ShoppingDraft."""
         now_iso = datetime.now(UTC).isoformat()
-        existing = await self.get_draft(draft_id)
-        if existing is None:
-            return None
         async with self._db.transaction() as conn:
+            cursor = await conn.execute(
+                "UPDATE shopping_drafts SET updated_at = ? WHERE draft_id = ?",
+                (now_iso, draft_id),
+            )
+            if cursor.rowcount == 0:
+                return None
             await conn.execute(
                 """
                 INSERT INTO shopping_draft_items (
@@ -199,10 +228,6 @@ class ShoppingRepository:
                     1 if item.checked else 0,
                     json.dumps(item.source_meals),
                 ),
-            )
-            await conn.execute(
-                "UPDATE shopping_drafts SET updated_at = ? WHERE draft_id = ?",
-                (now_iso, draft_id),
             )
         return await self.get_draft(draft_id)
 

@@ -152,13 +152,25 @@ class WorkoutRepository:
         )
         if row is None:
             return None
-        return TrainingDayOverride(
-            person_id=str(row["person_id"]),
-            override_date=date.fromisoformat(str(row["override_date"])),
-            is_training_day=bool(int(row["is_training_day"])),
-            source=str(row["source"] or "manual"),
-            updated_at=datetime.fromisoformat(str(row["updated_at"])),
+        return self._row_to_override(row)
+
+    async def get_overrides_for_range(
+        self, person_id: str, start_date: date, end_date: date
+    ) -> dict[date, TrainingDayOverride]:
+        """Fetch explicit training-day overrides for a person across an inclusive date range."""
+        rows = await self._db.fetch_all(
+            """
+            SELECT * FROM training_day_overrides
+            WHERE person_id = ? AND override_date >= ? AND override_date <= ?
+            ORDER BY override_date ASC
+            """,
+            (person_id, start_date.isoformat(), end_date.isoformat()),
         )
+        overrides: dict[date, TrainingDayOverride] = {}
+        for row in rows:
+            override = self._row_to_override(row)
+            overrides[override.override_date] = override
+        return overrides
 
     async def set_override(
         self, override: TrainingDayOverride
@@ -233,13 +245,19 @@ class WorkoutRepository:
         if not schedule_items and not cal_map:
             return ""
 
+        total_days = max(1, num_days)
+        end_date = start_date + timedelta(days=total_days - 1)
+        overrides_by_date = await self.get_overrides_for_range(
+            person_id, start_date, end_date
+        )
+
         day_names = _WEEKDAY_NAMES_IT if language == "it" else _WEEKDAY_NAMES_EN
         lines: list[str] = []
         has_any_training = False
 
-        for offset in range(max(1, num_days)):
+        for offset in range(total_days):
             d = start_date + timedelta(days=offset)
-            ovr = await self.get_override(person_id, d)
+            ovr = overrides_by_date.get(d)
             sched_for_day = by_weekday.get(d.weekday(), [])
             cal_for_day = cal_map.get(d, [])
 
@@ -269,6 +287,16 @@ class WorkoutRepository:
         if not has_any_training:
             return ""
         return "\n".join(lines)
+
+    @staticmethod
+    def _row_to_override(row: aiosqlite.Row) -> TrainingDayOverride:
+        return TrainingDayOverride(
+            person_id=str(row["person_id"]),
+            override_date=date.fromisoformat(str(row["override_date"])),
+            is_training_day=bool(int(row["is_training_day"])),
+            source=str(row["source"] or "manual"),
+            updated_at=datetime.fromisoformat(str(row["updated_at"])),
+        )
 
     @staticmethod
     def _row_to_schedule(row: aiosqlite.Row) -> WorkoutScheduleItem:

@@ -111,8 +111,8 @@ class RecipeRepository:
                 (recipe.recipe_id,),
             )
 
-            for idx, ing in enumerate(recipe.ingredients):
-                await conn.execute(
+            if recipe.ingredients:
+                await conn.executemany(
                     """
                     INSERT INTO recipe_ingredients (
                         ingredient_id, recipe_id, sort_order, food_id, display_name,
@@ -120,22 +120,25 @@ class RecipeRepository:
                         kcal, protein, carbs, fat, fiber
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (
-                        ing.ingredient_id,
-                        recipe.recipe_id,
-                        idx,
-                        ing.food_id,
-                        ing.display_name,
-                        float(ing.input_quantity),
-                        ing.input_unit,
-                        ing.input_state.value,
-                        float(ing.grams),
-                        float(ing.macros.kcal),
-                        float(ing.macros.protein_g),
-                        float(ing.macros.carbs_g),
-                        float(ing.macros.fat_g),
-                        ing.macros.fiber_g,
-                    ),
+                    [
+                        (
+                            ing.ingredient_id,
+                            recipe.recipe_id,
+                            idx,
+                            ing.food_id,
+                            ing.display_name,
+                            float(ing.input_quantity),
+                            ing.input_unit,
+                            ing.input_state.value,
+                            float(ing.grams),
+                            float(ing.macros.kcal),
+                            float(ing.macros.protein_g),
+                            float(ing.macros.carbs_g),
+                            float(ing.macros.fat_g),
+                            ing.macros.fiber_g,
+                        )
+                        for idx, ing in enumerate(recipe.ingredients)
+                    ],
                 )
 
         stored = await self.get_recipe(recipe.recipe_id)
@@ -186,20 +189,26 @@ class RecipeRepository:
                 params.extend([pat, pat])
             where_sql = "WHERE " + " AND ".join(clauses)
 
-        count_row = await self._db.fetch_one(
-            f"SELECT COUNT(*) AS cnt FROM recipes {where_sql}",
-            tuple(params),
-        )
-        total = int(count_row["cnt"]) if count_row is not None else 0
         rows = await self._db.fetch_all(
             f"""
-            SELECT * FROM recipes
+            SELECT recipes.*, COUNT(*) OVER() AS _total_count
+            FROM recipes
             {where_sql}
             ORDER BY updated_at DESC, name ASC
             LIMIT ? OFFSET ?
             """,
             tuple([*params, safe_limit, safe_offset]),
         )
+        if rows:
+            total = int(rows[0]["_total_count"])
+        elif safe_offset > 0:
+            count_row = await self._db.fetch_one(
+                f"SELECT COUNT(*) AS cnt FROM recipes {where_sql}",
+                tuple(params),
+            )
+            total = int(count_row["cnt"]) if count_row is not None else 0
+        else:
+            total = 0
         return await self._hydrate_rows(rows), total
 
     async def list_planner_allowed_food_ids(self) -> set[str]:

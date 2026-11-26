@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -18,6 +19,77 @@ from custom_components.ha_calories_buddy.core.models import (
     WarningCode,
 )
 from custom_components.ha_calories_buddy.core.storage.database import Database
+
+
+def _aggregate_daily_totals(
+    entries: Iterable[tuple[str, MealStatus, Macros]],
+    log_date: date,
+) -> DailyTotals:
+    """Aggregate confirmed macros, per-slot breakdown, and status counts."""
+    kcal = 0.0
+    protein = 0.0
+    carbs = 0.0
+    fat = 0.0
+    fiber_total = 0.0
+    has_fiber = False
+    confirmed_count = 0
+    pending_count = 0
+    by_slot: dict[str, Macros] = {}
+
+    for meal_slot, status, macros in entries:
+        if status == MealStatus.PENDING_CONFIRMATION:
+            pending_count += 1
+            continue
+        if status != MealStatus.CONFIRMED:
+            continue
+
+        confirmed_count += 1
+        kcal += macros.kcal
+        protein += macros.protein_g
+        carbs += macros.carbs_g
+        fat += macros.fat_g
+        if macros.fiber_g is not None:
+            has_fiber = True
+            fiber_total += macros.fiber_g
+
+        prev = by_slot.get(meal_slot)
+        if prev is None:
+            by_slot[meal_slot] = macros
+        else:
+            slot_fiber: float | None = None
+            if prev.fiber_g is not None or macros.fiber_g is not None:
+                slot_fiber = round((prev.fiber_g or 0.0) + (macros.fiber_g or 0.0), 1)
+            by_slot[meal_slot] = Macros(
+                kcal=round(prev.kcal + macros.kcal, 1),
+                protein_g=round(prev.protein_g + macros.protein_g, 1),
+                carbs_g=round(prev.carbs_g + macros.carbs_g, 1),
+                fat_g=round(prev.fat_g + macros.fat_g, 1),
+                fiber_g=slot_fiber,
+            )
+
+    return DailyTotals(
+        log_date=log_date,
+        consumed=Macros(
+            kcal=round(kcal, 1),
+            protein_g=round(protein, 1),
+            carbs_g=round(carbs, 1),
+            fat_g=round(fat, 1),
+            fiber_g=round(fiber_total, 1) if has_fiber else None,
+        ),
+        confirmed_count=confirmed_count,
+        pending_count=pending_count,
+        by_slot=by_slot,
+    )
+
+
+def compute_daily_totals_from_meals(
+    meals: Sequence[MealLog], log_date: date
+) -> DailyTotals:
+    """Compute confirmed totals, per-slot breakdown, and pending count from MealLogs."""
+    return _aggregate_daily_totals(
+        ((meal.meal_slot, meal.status, meal.total_macros) for meal in meals),
+        log_date,
+    )
 
 
 class MealRepository:
@@ -56,8 +128,8 @@ class MealRepository:
                 ),
             )
 
-            for item in meal_log.items:
-                await conn.execute(
+            if meal_log.items:
+                await conn.executemany(
                     """
                     INSERT INTO meal_log_items (
                         item_id, log_id, food_id, display_name, brand,
@@ -66,25 +138,28 @@ class MealRepository:
                         confidence, warning_code, warning_detail
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (
-                        item.item_id,
-                        meal_log.log_id,
-                        item.food_id,
-                        item.display_name,
-                        item.brand,
-                        item.input_quantity,
-                        item.input_unit,
-                        item.input_state.value,
-                        item.resolved_grams_ref,
-                        item.macros.kcal,
-                        item.macros.protein_g,
-                        item.macros.carbs_g,
-                        item.macros.fat_g,
-                        item.macros.fiber_g,
-                        item.confidence.value,
-                        item.warning_code.value if item.warning_code else None,
-                        item.warning_detail,
-                    ),
+                    [
+                        (
+                            item.item_id,
+                            meal_log.log_id,
+                            item.food_id,
+                            item.display_name,
+                            item.brand,
+                            item.input_quantity,
+                            item.input_unit,
+                            item.input_state.value,
+                            item.resolved_grams_ref,
+                            item.macros.kcal,
+                            item.macros.protein_g,
+                            item.macros.carbs_g,
+                            item.macros.fat_g,
+                            item.macros.fiber_g,
+                            item.confidence.value,
+                            item.warning_code.value if item.warning_code else None,
+                            item.warning_detail,
+                        )
+                        for item in meal_log.items
+                    ],
                 )
 
         return meal_log
@@ -157,67 +232,39 @@ class MealRepository:
 
     async def get_daily_totals(self, person_id: str, log_date: date) -> DailyTotals:
         """Compute confirmed totals, per-slot breakdown, and pending confirmation count."""
-        meals = await self.list_meals_for_date(person_id, log_date, include_deleted=False)
-        kcal = 0.0
-        protein = 0.0
-        carbs = 0.0
-        fat = 0.0
-        fiber_total = 0.0
-        has_fiber = False
-        confirmed_count = 0
-        pending_count = 0
-        by_slot: dict[str, Macros] = {}
-
-        for meal in meals:
-            if meal.status == MealStatus.PENDING_CONFIRMATION:
-                pending_count += 1
-                continue
-            if meal.status != MealStatus.CONFIRMED:
-                continue
-
-            confirmed_count += 1
-            m = meal.total_macros
-            kcal += m.kcal
-            protein += m.protein_g
-            carbs += m.carbs_g
-            fat += m.fat_g
-            if m.fiber_g is not None:
-                has_fiber = True
-                fiber_total += m.fiber_g
-
-            prev = by_slot.get(meal.meal_slot)
-            if prev is None:
-                by_slot[meal.meal_slot] = m
-            else:
-                slot_fiber: float | None = None
-                if prev.fiber_g is not None or m.fiber_g is not None:
-                    slot_fiber = round((prev.fiber_g or 0.0) + (m.fiber_g or 0.0), 1)
-                by_slot[meal.meal_slot] = Macros(
-                    kcal=round(prev.kcal + m.kcal, 1),
-                    protein_g=round(prev.protein_g + m.protein_g, 1),
-                    carbs_g=round(prev.carbs_g + m.carbs_g, 1),
-                    fat_g=round(prev.fat_g + m.fat_g, 1),
-                    fiber_g=slot_fiber,
-                )
-
-        return DailyTotals(
-            log_date=log_date,
-            consumed=Macros(
-                kcal=round(kcal, 1),
-                protein_g=round(protein, 1),
-                carbs_g=round(carbs, 1),
-                fat_g=round(fat, 1),
-                fiber_g=round(fiber_total, 1) if has_fiber else None,
-            ),
-            confirmed_count=confirmed_count,
-            pending_count=pending_count,
-            by_slot=by_slot,
+        rows = await self._db.fetch_all(
+            """
+            SELECT meal_slot, status, total_kcal, total_protein,
+                   total_carbs, total_fat, total_fiber
+            FROM meal_logs
+            WHERE person_id = ? AND log_date = ? AND status != 'deleted'
+            """,
+            (person_id, log_date.isoformat()),
         )
+        entries = (
+            (
+                str(row["meal_slot"]),
+                MealStatus(str(row["status"])),
+                Macros(
+                    kcal=float(row["total_kcal"]),
+                    protein_g=float(row["total_protein"]),
+                    carbs_g=float(row["total_carbs"]),
+                    fat_g=float(row["total_fat"]),
+                    fiber_g=(
+                        float(row["total_fiber"])
+                        if row["total_fiber"] is not None
+                        else None
+                    ),
+                ),
+            )
+            for row in rows
+        )
+        return _aggregate_daily_totals(entries, log_date)
 
     async def confirm_meal(self, person_id: str, log_id: str) -> MealLog | None:
         """Promote a pending meal to confirmed status."""
         async with self._db.transaction() as conn:
-            await conn.execute(
+            cursor = await conn.execute(
                 """
                 UPDATE meal_logs SET status = ?
                 WHERE log_id = ? AND person_id = ? AND status != ?
@@ -229,6 +276,8 @@ class MealRepository:
                     MealStatus.DELETED.value,
                 ),
             )
+            if cursor.rowcount <= 0:
+                return None
             await conn.execute(
                 """
                 UPDATE meal_log_items
@@ -372,16 +421,18 @@ class MealRepository:
         """Return the latest non-deleted meal log for a given date, slot, and status."""
         row = await self._db.fetch_one(
             """
-            SELECT log_id FROM meal_logs
-            WHERE person_id = ? AND log_date = ? AND meal_slot = ? AND status = ?
+            SELECT * FROM meal_logs
+            WHERE person_id = ? AND log_date = ? AND status = ? AND meal_slot = ?
             ORDER BY logged_at DESC
             LIMIT 1
             """,
-            (person_id, log_date.isoformat(), meal_slot, status.value),
+            (person_id, log_date.isoformat(), status.value, meal_slot),
         )
         if row is None:
             return None
-        return await self.get_meal_log(str(row["log_id"]))
+        log_id = str(row["log_id"])
+        items = await self._get_items_for_logs([log_id])
+        return self._row_to_meal_log(row, items.get(log_id, []))
 
     async def delete_meal_item(
         self, person_id: str, log_id: str, item_id: str
@@ -543,10 +594,22 @@ class MealRepository:
         limit: int = 25,
         *,
         min_distinct_days: int = 1,
+        lookback_days: int = 180,
+        reference_date: date | None = None,
     ) -> list[dict[str, Any]]:
         """Return most frequently consumed foods/brands for NLP hints & preference scoring."""
-        having_sql = "HAVING COUNT(DISTINCT ml.log_date) >= ?" if min_distinct_days > 1 else ""
+        date_filter_sql = ""
         params: list[Any] = [person_id, MealStatus.CONFIRMED.value]
+        if lookback_days > 0:
+            cutoff_date = (reference_date or date.today()) - timedelta(
+                days=lookback_days
+            )
+            date_filter_sql = " AND ml.log_date >= ?"
+            params.append(cutoff_date.isoformat())
+
+        having_sql = (
+            "HAVING COUNT(DISTINCT ml.log_date) >= ?" if min_distinct_days > 1 else ""
+        )
         if min_distinct_days > 1:
             params.append(int(min_distinct_days))
         params.append(limit)
@@ -556,7 +619,7 @@ class MealRepository:
                    MAX(ml.log_date) AS last_date
             FROM meal_log_items mli
             JOIN meal_logs ml ON mli.log_id = ml.log_id
-            WHERE ml.person_id = ? AND ml.status = ?
+            WHERE ml.person_id = ? AND ml.status = ?{date_filter_sql}
             GROUP BY COALESCE(mli.food_id, mli.display_name), mli.brand
             {having_sql}
             ORDER BY freq DESC, last_date DESC
