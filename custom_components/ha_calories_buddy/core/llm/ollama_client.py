@@ -10,10 +10,13 @@ from pydantic import BaseModel
 from custom_components.ha_calories_buddy.core.llm.base import (
     LLMClient,
     LLMConnectionError,
+    LLMTransientError,
+    extract_retry_after,
 )
 from custom_components.ha_calories_buddy.core.models import LLMConfig
 
 DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434"
+_TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503})
 
 
 class OllamaClient(LLMClient):
@@ -34,7 +37,10 @@ class OllamaClient(LLMClient):
             "model": self._config.model,
             "stream": False,
             "format": response_model.model_json_schema(),
-            "options": {"temperature": self._config.temperature},
+            "options": {
+                "temperature": self._config.temperature,
+                "num_ctx": 8192,
+            },
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -44,8 +50,14 @@ class OllamaClient(LLMClient):
             async with self._session.post(
                 url,
                 json=payload,
-                timeout=self._timeout,
+                timeout=self._aiohttp_timeout(),
             ) as resp:
+                if resp.status in _TRANSIENT_HTTP_STATUSES:
+                    body = await resp.text()
+                    raise LLMTransientError(
+                        f"Ollama endpoint returned HTTP {resp.status}: {body[:200]}",
+                        retry_after_s=extract_retry_after(resp),
+                    )
                 if resp.status >= 400:
                     body = await resp.text()
                     raise LLMConnectionError(

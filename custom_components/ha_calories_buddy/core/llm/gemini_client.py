@@ -11,10 +11,13 @@ from pydantic import BaseModel
 from custom_components.ha_calories_buddy.core.llm.base import (
     LLMClient,
     LLMConnectionError,
+    LLMTransientError,
+    extract_retry_after,
 )
 from custom_components.ha_calories_buddy.core.models import LLMConfig
 
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com"
+_TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503})
 
 _UNSUPPORTED_GEMINI_KEYS = frozenset(
     {
@@ -146,8 +149,14 @@ class GeminiClient(LLMClient):
                 url,
                 json=payload,
                 headers=self._headers(),
-                timeout=self._timeout,
+                timeout=self._aiohttp_timeout(),
             ) as resp:
+                if resp.status in _TRANSIENT_HTTP_STATUSES:
+                    body = await resp.text()
+                    raise LLMTransientError(
+                        f"Gemini endpoint returned HTTP {resp.status}: {body[:200]}",
+                        retry_after_s=extract_retry_after(resp),
+                    )
                 if resp.status >= 400:
                     body = await resp.text()
                     raise LLMConnectionError(

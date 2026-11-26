@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from functools import lru_cache
 from typing import Any
 
 import aiohttp
+import probatio as vol
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from pydantic import BaseModel
@@ -21,6 +23,16 @@ from custom_components.ha_calories_buddy.core.models import LLMConfig
 
 _LOGGER = get_logger(__name__)
 INVALID_ENTITY_STATES = frozenset({"unavailable"})
+
+
+@lru_cache(maxsize=32)
+def _compact_schema_json(response_model: type[BaseModel]) -> str:
+    """Return a compact, cached JSON Schema string for a Pydantic response model."""
+    return json.dumps(
+        response_model.model_json_schema(),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
 
 
 class HAAITaskLLMClient(LLMClient):
@@ -47,7 +59,7 @@ class HAAITaskLLMClient(LLMClient):
                 "Home Assistant ai_task.generate_data service is not available"
             )
 
-        schema_json = json.dumps(response_model.model_json_schema(), ensure_ascii=False)
+        schema_json = _compact_schema_json(response_model)
         instructions = (
             f"{system_prompt}\n\n"
             "Return ONLY a single raw JSON object (no markdown fences, no prose) "
@@ -61,8 +73,9 @@ class HAAITaskLLMClient(LLMClient):
         if self._entity_id:
             service_data["entity_id"] = self._entity_id
 
+        timeout_s = self._request_timeout_s()
         try:
-            async with asyncio.timeout(self._config.timeout_s):
+            async with asyncio.timeout(timeout_s):
                 response = await self._hass.services.async_call(
                     "ai_task",
                     "generate_data",
@@ -70,7 +83,13 @@ class HAAITaskLLMClient(LLMClient):
                     blocking=True,
                     return_response=True,
                 )
-        except (HomeAssistantError, TimeoutError) as exc:
+        except (
+            HomeAssistantError,
+            TimeoutError,
+            vol.Invalid,
+            ValueError,
+            RuntimeError,
+        ) as exc:
             log_event(
                 _LOGGER,
                 logging.WARNING,

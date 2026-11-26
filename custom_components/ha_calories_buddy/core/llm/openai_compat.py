@@ -12,12 +12,28 @@ from pydantic import BaseModel
 from custom_components.ha_calories_buddy.core.llm.base import (
     LLMClient,
     LLMConnectionError,
+    LLMTransientError,
+    extract_retry_after,
 )
 from custom_components.ha_calories_buddy.core.logging import get_logger, log_event
 from custom_components.ha_calories_buddy.core.models import LLMConfig
 
 _LOGGER = get_logger(__name__)
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+_TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503, 529})
+_FORMAT_INDEX_CACHE: dict[tuple[str, str], int] = {}
+_FORMAT_INDEX_CACHE_MAX_SIZE = 128
+
+
+def _record_format_index(cache_key: tuple[str, str], idx: int) -> None:
+    """Record the working response_format index in a bounded module-level cache."""
+    if (
+        cache_key not in _FORMAT_INDEX_CACHE
+        and len(_FORMAT_INDEX_CACHE) >= _FORMAT_INDEX_CACHE_MAX_SIZE
+    ):
+        oldest_key = next(iter(_FORMAT_INDEX_CACHE))
+        _FORMAT_INDEX_CACHE.pop(oldest_key, None)
+    _FORMAT_INDEX_CACHE[cache_key] = idx
 
 
 class OpenAICompatClient(LLMClient):
@@ -43,11 +59,7 @@ class OpenAICompatClient(LLMClient):
         response_model: type[BaseModel],
     ) -> str:
         schema = response_model.model_json_schema()
-        schema_prompt = (
-            f"{system_prompt}\n\n"
-            f"Respond ONLY with valid JSON conforming to this JSON Schema:\n"
-            f"{json.dumps(schema)}"
-        )
+        schema_prompt: str | None = None
 
         # Try json_schema first, then fallback to json_object, then plain text if local endpoint rejects both
         response_formats: list[dict[str, Any] | None] = [
@@ -63,14 +75,31 @@ class OpenAICompatClient(LLMClient):
             None,
         ]
 
+        cache_key = (self._base_url, self._config.model)
+        start_idx = _FORMAT_INDEX_CACHE.get(cache_key, 0)
+        if not 0 <= start_idx < len(response_formats):
+            start_idx = 0
+
         url = f"{self._base_url}/chat/completions"
         last_status = 0
-        for fmt in response_formats:
+        for idx in range(start_idx, len(response_formats)):
+            fmt = response_formats[idx]
+            if fmt is not None and fmt.get("type") == "json_schema":
+                effective_system_prompt = system_prompt
+            else:
+                if schema_prompt is None:
+                    schema_prompt = (
+                        f"{system_prompt}\n\n"
+                        f"Respond ONLY with valid JSON conforming to this JSON Schema:\n"
+                        f"{json.dumps(schema)}"
+                    )
+                effective_system_prompt = schema_prompt
+
             payload: dict[str, Any] = {
                 "model": self._config.model,
                 "temperature": self._config.temperature,
                 "messages": [
-                    {"role": "system", "content": schema_prompt},
+                    {"role": "system", "content": effective_system_prompt},
                     {"role": "user", "content": user_prompt},
                 ],
             }
@@ -82,7 +111,7 @@ class OpenAICompatClient(LLMClient):
                     url,
                     json=payload,
                     headers=self._headers(),
-                    timeout=self._timeout,
+                    timeout=self._aiohttp_timeout(),
                 ) as resp:
                     last_status = resp.status
                     if resp.status in (400, 422) and fmt is not None:
@@ -93,6 +122,12 @@ class OpenAICompatClient(LLMClient):
                             status=resp.status,
                         )
                         continue
+                    if resp.status in _TRANSIENT_HTTP_STATUSES:
+                        body = await resp.text()
+                        raise LLMTransientError(
+                            f"OpenAI-compatible endpoint returned HTTP {resp.status}: {body[:200]}",
+                            retry_after_s=extract_retry_after(resp),
+                        )
                     if resp.status >= 400:
                         body = await resp.text()
                         raise LLMConnectionError(
@@ -103,6 +138,7 @@ class OpenAICompatClient(LLMClient):
                     if not choices:
                         raise LLMConnectionError("Empty choices returned by LLM endpoint")
                     content = choices[0].get("message", {}).get("content", "")
+                    _record_format_index(cache_key, idx)
                     return str(content)
             except (TimeoutError, aiohttp.ClientError) as exc:
                 raise LLMConnectionError(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 import aiohttp
@@ -11,11 +12,16 @@ from pydantic import BaseModel
 from custom_components.ha_calories_buddy.core.llm.base import (
     LLMClient,
     LLMConnectionError,
+    LLMTransientError,
+    extract_retry_after,
 )
+from custom_components.ha_calories_buddy.core.logging import get_logger, log_event
 from custom_components.ha_calories_buddy.core.models import LLMConfig
 
+_LOGGER = get_logger(__name__)
 DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com"
 ANTHROPIC_VERSION = "2023-06-01"
+_TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503, 529})
 
 
 class AnthropicClient(LLMClient):
@@ -42,7 +48,7 @@ class AnthropicClient(LLMClient):
         schema = response_model.model_json_schema()
         payload: dict[str, Any] = {
             "model": self._config.model or "claude-sonnet-4-5",
-            "max_tokens": 2048,
+            "max_tokens": 8192,
             "temperature": self._config.temperature,
             "system": system_prompt,
             "messages": [{"role": "user", "content": user_prompt}],
@@ -60,8 +66,14 @@ class AnthropicClient(LLMClient):
                 url,
                 json=payload,
                 headers=self._headers(),
-                timeout=self._timeout,
+                timeout=self._aiohttp_timeout(),
             ) as resp:
+                if resp.status in _TRANSIENT_HTTP_STATUSES:
+                    body = await resp.text()
+                    raise LLMTransientError(
+                        f"Anthropic endpoint returned HTTP {resp.status}: {body[:200]}",
+                        retry_after_s=extract_retry_after(resp),
+                    )
                 if resp.status >= 400:
                     body = await resp.text()
                     raise LLMConnectionError(
@@ -72,6 +84,15 @@ class AnthropicClient(LLMClient):
             raise LLMConnectionError(
                 f"Connection failed to Anthropic endpoint: {type(exc).__name__}"
             ) from exc
+
+        if data.get("stop_reason") == "max_tokens":
+            log_event(
+                _LOGGER,
+                logging.WARNING,
+                "anthropic_output_truncated",
+                model=payload["model"],
+            )
+            raise LLMConnectionError("Anthropic response truncated at max_tokens")
 
         for block in data.get("content", []):
             if isinstance(block, dict) and block.get("type") == "tool_use":
