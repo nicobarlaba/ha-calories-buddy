@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import aiosqlite
 
@@ -50,18 +51,26 @@ class Database:
     def __init__(self, db_path: Path | str) -> None:
         self._db_path = str(db_path)
         self._conn: aiosqlite.Connection | None = None
+        self._read_conn: aiosqlite.Connection | None = None
         self._write_lock = asyncio.Lock()
 
     @property
     def connection(self) -> aiosqlite.Connection:
-        """Return active SQLite connection or raise if uninitialized."""
+        """Return active writer SQLite connection or raise if uninitialized."""
         if self._conn is None:
             raise RuntimeError("Database has not been initialized")
         return self._conn
 
+    @property
+    def read_connection(self) -> aiosqlite.Connection:
+        """Return active read-only SQLite connection or raise if uninitialized."""
+        if self._read_conn is None:
+            raise RuntimeError("Database has not been initialized")
+        return self._read_conn
+
     async def initialize(self) -> None:
-        """Open connection, configure pragmas, and apply pending SQL migrations."""
-        if self._conn is not None:
+        """Open connections, configure WAL pragmas, and apply pending SQL migrations."""
+        if self._conn is not None and self._read_conn is not None:
             return
 
         if self._db_path != ":memory:":
@@ -69,48 +78,102 @@ class Database:
                 Path(self._db_path).parent.mkdir, parents=True, exist_ok=True
             )
 
-        conn = await aiosqlite.connect(self._db_path)
+        conn = await aiosqlite.connect(self._db_path, isolation_level=None)
         conn.row_factory = aiosqlite.Row
-        await conn.execute("PRAGMA journal_mode=WAL")
-        await conn.execute("PRAGMA foreign_keys=ON")
-        await conn.execute("PRAGMA busy_timeout=5000")
-        self._conn = conn
+        try:
+            await conn.execute("PRAGMA journal_mode=WAL")
+            await conn.execute("PRAGMA synchronous=NORMAL")
+            await conn.execute("PRAGMA foreign_keys=ON")
+            await conn.execute("PRAGMA busy_timeout=5000")
+            await conn.execute("PRAGMA temp_store=MEMORY")
+            await conn.execute("PRAGMA cache_size=-16000")
+            self._conn = conn
 
-        await self._apply_migrations()
-        log_event(_LOGGER, logging.INFO, "database_initialized", path=self._db_path)
+            await self._apply_migrations()
+
+            if self._db_path == ":memory:":
+                self._read_conn = conn
+            else:
+                resolved_posix = await asyncio.to_thread(
+                    lambda: Path(self._db_path).resolve().as_posix()
+                )
+                read_uri = f"file:{quote(resolved_posix)}?mode=ro"
+                read_conn = await aiosqlite.connect(
+                    read_uri, uri=True, isolation_level=None
+                )
+                read_conn.row_factory = aiosqlite.Row
+                try:
+                    await read_conn.execute("PRAGMA query_only=ON")
+                    await read_conn.execute("PRAGMA busy_timeout=5000")
+                    await read_conn.execute("PRAGMA temp_store=MEMORY")
+                    await read_conn.execute("PRAGMA cache_size=-16000")
+                except BaseException:
+                    await read_conn.close()
+                    raise
+                self._read_conn = read_conn
+        except BaseException:
+            self._read_conn = None
+            self._conn = None
+            await conn.close()
+            raise
+
+        log_event(
+            _LOGGER,
+            logging.INFO,
+            "database_initialized",
+            path=self._db_path,
+            read_only_conn=self._read_conn is not self._conn,
+        )
 
     async def close(self) -> None:
-        """Close the SQLite connection cleanly."""
-        if self._conn is not None:
-            await self._conn.close()
+        """Close read and write SQLite connections cleanly."""
+        async with self._write_lock:
+            if self._conn is None and self._read_conn is None:
+                return
+            read_conn = self._read_conn
+            write_conn = self._conn
+            self._read_conn = None
             self._conn = None
+
+            try:
+                if read_conn is not None and read_conn is not write_conn:
+                    await read_conn.close()
+            finally:
+                if write_conn is not None:
+                    try:
+                        await write_conn.execute("PRAGMA optimize")
+                    finally:
+                        await write_conn.close()
             log_event(_LOGGER, logging.INFO, "database_closed")
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[aiosqlite.Connection]:
-        """Serialize write operations and commit/rollback atomically."""
+        """Serialize write operations with BEGIN IMMEDIATE and commit/rollback atomically."""
         conn = self.connection
         async with self._write_lock:
+            await conn.execute("BEGIN IMMEDIATE")
             try:
                 yield conn
-                await conn.commit()
-            except Exception:
-                await conn.rollback()
+                if conn.in_transaction:
+                    await conn.execute("COMMIT")
+            except BaseException:
+                if conn.in_transaction:
+                    await conn.execute("ROLLBACK")
                 raise
 
     async def fetch_one(
         self, query: str, params: tuple[Any, ...] = ()
     ) -> aiosqlite.Row | None:
-        """Execute a read query returning at most one row."""
-        async with self.connection.execute(query, params) as cursor:
+        """Execute a read query on the read-only connection returning at most one row."""
+        async with self.read_connection.execute(query, params) as cursor:
             row: aiosqlite.Row | None = await cursor.fetchone()
             return row
 
     async def fetch_all(
         self, query: str, params: tuple[Any, ...] = ()
     ) -> list[aiosqlite.Row]:
-        """Execute a read query returning all matching rows."""
-        async with self.connection.execute(query, params) as cursor:
+        """Execute a read query on the read-only connection returning all matching rows."""
+        async with self.read_connection.execute(query, params) as cursor:
             rows = await cursor.fetchall()
             return list(rows)
 
@@ -144,7 +207,14 @@ class Database:
                 )
                 """
             )
-            await conn.commit()
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS app_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
 
             async with conn.execute("SELECT version FROM schema_migrations") as cursor:
                 applied_rows = await cursor.fetchall()
@@ -153,21 +223,24 @@ class Database:
             for version, sql_script in file_contents:
                 if version in applied_versions:
                     continue
+                await conn.execute("BEGIN IMMEDIATE")
                 try:
                     await self._execute_migration_script(conn, sql_script)
                     await conn.execute(
                         "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                         (version, datetime.now(UTC).isoformat()),
                     )
-                    await conn.commit()
+                    if conn.in_transaction:
+                        await conn.execute("COMMIT")
                     log_event(
                         _LOGGER,
                         logging.INFO,
                         "database_migration_applied",
                         version=version,
                     )
-                except Exception:
-                    await conn.rollback()
+                except BaseException:
+                    if conn.in_transaction:
+                        await conn.execute("ROLLBACK")
                     raise
 
     @staticmethod

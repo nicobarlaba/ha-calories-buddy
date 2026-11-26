@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from custom_components.ha_calories_buddy.core.models import (
     PreparationState,
     WarningCode,
 )
+from custom_components.ha_calories_buddy.core.storage import seeder
 from custom_components.ha_calories_buddy.core.storage.database import Database
 from custom_components.ha_calories_buddy.core.storage.food_repo import FoodRepository
 from custom_components.ha_calories_buddy.core.storage.meal_repo import MealRepository
@@ -337,3 +339,232 @@ async def test_preferences_override_and_biometric_history(db: Database) -> None:
         )
     recent = await profile_repo.get_recent_biometric_snapshots("p_marco", before_date=today, days=7)
     assert len(recent) == 4
+
+
+async def test_wal_read_only_connection_isolation_and_memory_db(tmp_path: Path) -> None:
+    """Verify WAL read-only snapshot isolation, rollback safety, and :memory: aliasing."""
+    db = Database(tmp_path / "wal_isolation.db")
+    await db.initialize()
+    try:
+        assert db.connection is not db.read_connection
+
+        jm_row = await db.fetch_one("PRAGMA journal_mode")
+        qo_row = await db.fetch_one("PRAGMA query_only")
+        assert jm_row is not None and str(jm_row[0]).lower() == "wal"
+        assert qo_row is not None and int(qo_row[0]) == 1
+
+        with pytest.raises(sqlite3.OperationalError):
+            await db.read_connection.execute(
+                "INSERT INTO app_meta (key, value) VALUES (?, ?)",
+                ("ro_test", "blocked"),
+            )
+
+        # Uncommitted writes inside BEGIN IMMEDIATE must not be visible on the read-only conn
+        async with db.transaction() as conn:
+            await conn.execute(
+                "INSERT INTO app_meta (key, value) VALUES (?, ?)",
+                ("iso_key", "committed_val"),
+            )
+            uncommitted = await db.fetch_one(
+                "SELECT value FROM app_meta WHERE key = ?", ("iso_key",)
+            )
+            assert uncommitted is None
+
+            async with conn.execute(
+                "SELECT value FROM app_meta WHERE key = ?", ("iso_key",)
+            ) as cursor:
+                writer_row = await cursor.fetchone()
+            assert writer_row is not None
+            assert writer_row["value"] == "committed_val"
+
+        committed = await db.fetch_one(
+            "SELECT value FROM app_meta WHERE key = ?", ("iso_key",)
+        )
+        assert committed is not None
+        assert committed["value"] == "committed_val"
+
+        # Exception inside transaction rolls back atomically
+        with pytest.raises(RuntimeError, match="boom"):
+            async with db.transaction() as conn:
+                await conn.execute(
+                    "INSERT INTO app_meta (key, value) VALUES (?, ?)",
+                    ("rollback_key", "never"),
+                )
+                raise RuntimeError("boom")
+
+        rolled_back = await db.fetch_one(
+            "SELECT value FROM app_meta WHERE key = ?", ("rollback_key",)
+        )
+        assert rolled_back is None
+    finally:
+        await db.close()
+        await db.close()  # idempotent close
+
+    # In-memory DB aliases read_connection to writer connection
+    mem_db = Database(":memory:")
+    await mem_db.initialize()
+    try:
+        assert mem_db.connection is mem_db.read_connection
+        await mem_db.execute(
+            "INSERT INTO app_meta (key, value) VALUES (?, ?)",
+            ("mem_key", "ok"),
+        )
+        mem_row = await mem_db.fetch_one(
+            "SELECT value FROM app_meta WHERE key = ?", ("mem_key",)
+        )
+        assert mem_row is not None and mem_row["value"] == "ok"
+        assert await seed_database_if_empty(mem_db) >= 40
+    finally:
+        await mem_db.close()
+
+
+async def test_seeder_sha256_short_circuit_and_name_it_auto_repair(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify warm-boot SHA-256 short-circuit skips JSON parsing and repairs cleared name_it."""
+    first_inserted = await seed_database_if_empty(db)
+    assert first_inserted >= 40
+
+    meta_rows = await db.fetch_all(
+        "SELECT key, value FROM app_meta WHERE key LIKE 'seed_foods_%'"
+    )
+    meta = {str(row["key"]): str(row["value"]) for row in meta_rows}
+    assert len(meta["seed_foods_sha256"]) == 64
+    assert int(meta["seed_foods_count"]) == first_inserted
+
+    parse_calls = 0
+    real_parse = seeder._parse_seed_foods
+
+    def _counting_parse(raw_bytes: bytes) -> list[seeder._PreparedSeedFood]:
+        nonlocal parse_calls
+        parse_calls += 1
+        return real_parse(raw_bytes)
+
+    monkeypatch.setattr(seeder, "_parse_seed_foods", _counting_parse)
+
+    # Warm boot short-circuits with zero JSON parses
+    assert await seed_database_if_empty(db) == 0
+    assert parse_calls == 0
+
+    # Clearing name_it on a seed row breaks the null_it count guard and triggers auto-repair
+    await db.execute(
+        "UPDATE global_foods SET name_it = NULL WHERE food_id = 'seed_lentils_cooked'"
+    )
+    assert await seed_database_if_empty(db) == 0
+    assert parse_calls == 1
+
+    repaired = await db.fetch_one(
+        "SELECT name_it FROM global_foods WHERE food_id = 'seed_lentils_cooked'"
+    )
+    assert repaired is not None
+    assert repaired["name_it"] == "Lenticchie (Cotte / Lessate)"
+
+    # Subsequent warm boot short-circuits again
+    assert await seed_database_if_empty(db) == 0
+    assert parse_calls == 1
+
+
+async def test_profile_repo_backfill_exact_rowcount_and_ema_batch(db: Database) -> None:
+    """Verify backfill_biometric_snapshots returns exact changed rowcount and batches EMAs."""
+    profile_repo = ProfileRepository(db)
+    await profile_repo.upsert_person(
+        PersonProfile(
+            person_id="p_bf",
+            config_entry_id="entry_bf",
+            display_name="Backfill User",
+        )
+    )
+
+    today = date(2026, 11, 25)
+    d_manual = today - timedelta(days=3)
+    d_new = today - timedelta(days=6)
+
+    await profile_repo.upsert_biometric_snapshot(
+        BiometricSnapshot(
+            snapshot_id="manual_1",
+            person_id="p_bf",
+            snap_date=d_manual,
+            weight_kg=80.0,
+            active_kcal=None,
+        )
+    )
+
+    batch = [
+        BiometricSnapshot(
+            snapshot_id="bf_new",
+            person_id="p_bf",
+            snap_date=d_new,
+            weight_kg=81.0,
+            body_fat_pct=20.0,
+        ),
+        BiometricSnapshot(
+            snapshot_id="bf_existing",
+            person_id="p_bf",
+            snap_date=d_manual,
+            weight_kg=75.0,  # must NOT overwrite manual 80.0
+            active_kcal=420.0,  # fills NULL column
+        ),
+    ]
+    written_first = await profile_repo.backfill_biometric_snapshots("p_bf", batch)
+    assert written_first == 2
+
+    # Identical repeat writes zero rows
+    written_repeat = await profile_repo.backfill_biometric_snapshots("p_bf", batch)
+    assert written_repeat == 0
+
+    # Filling a previously NULL column on only one row reports exactly 1 changed row
+    written_partial = await profile_repo.backfill_biometric_snapshots(
+        "p_bf",
+        [
+            BiometricSnapshot(
+                snapshot_id="bf_new_noop",
+                person_id="p_bf",
+                snap_date=d_new,
+                weight_kg=99.0,  # ignored: weight_kg already populated
+            ),
+            BiometricSnapshot(
+                snapshot_id="bf_steps_fill",
+                person_id="p_bf",
+                snap_date=d_manual,
+                steps=9500,  # fills NULL steps
+            ),
+        ],
+    )
+    assert written_partial == 1
+    assert (
+        await profile_repo.backfill_biometric_snapshots(
+            "p_bf",
+            [
+                BiometricSnapshot(
+                    snapshot_id="bf_steps_repeat",
+                    person_id="p_bf",
+                    snap_date=d_manual,
+                    steps=12000,
+                )
+            ],
+        )
+        == 0
+    )
+
+    snaps = await profile_repo.get_biometric_snapshots_range(
+        "p_bf", today - timedelta(days=10), today
+    )
+    manual_snap = next(s for s in snaps if s.snap_date == d_manual)
+    assert manual_snap.weight_kg == pytest.approx(80.0)
+    assert manual_snap.active_kcal == pytest.approx(420.0)
+    assert manual_snap.steps == 9500
+
+    # Batch EMA update via executemany
+    ema_updates = [
+        snaps[0].model_copy(update={"weight_ema_kg": 81.0, "body_fat_ema_pct": 20.0}),
+        snaps[1].model_copy(update={"weight_ema_kg": 80.88, "body_fat_ema_pct": 20.0}),
+    ]
+    updated_emas = await profile_repo.update_biometric_emas(ema_updates)
+    assert updated_emas == 2
+
+    snaps_after = await profile_repo.get_biometric_snapshots_range(
+        "p_bf", today - timedelta(days=10), today
+    )
+    assert snaps_after[0].weight_ema_kg == pytest.approx(81.0)
+    assert snaps_after[1].weight_ema_kg == pytest.approx(80.88)
+    assert snaps_after[1].body_fat_ema_pct == pytest.approx(20.0)
