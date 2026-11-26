@@ -13,6 +13,37 @@ import {
   round1,
 } from "../utils.js";
 
+function wireTwoTapConfirm(btn, confirmLabel, onConfirm) {
+  let timer = null;
+  const origText = btn.textContent;
+  const origClass = btn.className;
+
+  const disarm = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    delete btn.dataset.armed;
+    if (btn.isConnected) {
+      btn.textContent = origText;
+      btn.className = origClass;
+    }
+  };
+
+  btn.addEventListener("click", () => {
+    if (btn.dataset.armed === "1") {
+      disarm();
+      onConfirm();
+      return;
+    }
+    btn.dataset.armed = "1";
+    btn.textContent = confirmLabel;
+    btn.classList.remove("secondary", "icon-danger-btn", "active");
+    btn.classList.add("danger");
+    timer = setTimeout(disarm, 3000);
+  });
+}
+
 function estimateIngGrams(ing) {
   const qty = Number(ing.quantity || 0);
   if (qty <= 0) return 0;
@@ -756,8 +787,9 @@ export function renderRecipesSubview(container, recipeState, dashboard, uiState,
       if (recipes[idx]) callbacks.onEditRecipe?.(recipes[idx]);
     });
   });
+  const confirmLabel = t(lang, "confirm_delete_btn");
   container.querySelectorAll(".del-rec-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    wireTwoTapConfirm(btn, confirmLabel, () => {
       const id = btn.getAttribute("data-id");
       if (id) callbacks.onDeleteRecipe?.(id);
     });

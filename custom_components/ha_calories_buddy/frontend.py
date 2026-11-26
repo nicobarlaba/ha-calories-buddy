@@ -14,6 +14,7 @@ from homeassistant.exceptions import HomeAssistantError
 from custom_components.ha_calories_buddy.const import (
     FRONTEND_CARD_FILENAME,
     FRONTEND_CARD_URL,
+    FRONTEND_LEGACY_URL_BASE,
     FRONTEND_URL_BASE,
 )
 from custom_components.ha_calories_buddy.core.logging import get_logger, log_event
@@ -31,8 +32,13 @@ async def async_register_frontend(hass: HomeAssistant) -> None:
                     StaticPathConfig(
                         url_path=FRONTEND_URL_BASE,
                         path=str(FRONTEND_DIR),
+                        cache_headers=True,
+                    ),
+                    StaticPathConfig(
+                        url_path=FRONTEND_LEGACY_URL_BASE,
+                        path=str(FRONTEND_DIR),
                         cache_headers=False,
-                    )
+                    ),
                 ]
             )
             log_event(_LOGGER, logging.INFO, "frontend_static_path_registered")
@@ -58,12 +64,19 @@ async def async_register_frontend(hass: HomeAssistant) -> None:
 
     try:
         await resources.async_get_info()
-        prefix = f"{FRONTEND_URL_BASE}/{FRONTEND_CARD_FILENAME}"
-        for item in resources.async_items():
-            url = str(item.get("url", ""))
-            if url == FRONTEND_CARD_URL:
+        legacy_prefix = f"{FRONTEND_LEGACY_URL_BASE}/"
+        items = list(resources.async_items())
+        for item in items:
+            if str(item.get("url", "")) == FRONTEND_CARD_URL:
                 return
-            if url.startswith(prefix) and "id" in item and hasattr(resources, "async_update_item"):
+        for item in items:
+            url = str(item.get("url", ""))
+            if (
+                url.startswith(legacy_prefix)
+                and FRONTEND_CARD_FILENAME in url
+                and "id" in item
+                and hasattr(resources, "async_update_item")
+            ):
                 await resources.async_update_item(
                     item["id"],
                     {"res_type": "module", "url": FRONTEND_CARD_URL},

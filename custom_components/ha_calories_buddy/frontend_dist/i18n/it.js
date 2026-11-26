@@ -299,4 +299,10 @@ export const IT = {
   recipe_ai_parsed_from: "Trascritto",
   recipe_unmatched_hint: "Non associato — risolto/stimato al salvataggio",
   unit_approx_preview: "≈ {grams}g · {kcal} kcal",
+  confirm_delete_btn: "Conferma?",
+  feedback_saved_toast: "Valutazione piatto salvata",
+  feedback_deleted_toast: "Valutazione piatto rimossa",
+  feedback_rating_like: "Gradito",
+  feedback_rating_dislike: "Non gradito",
+  feedback_rating_never_suggest: "Non proporre mai",
 };

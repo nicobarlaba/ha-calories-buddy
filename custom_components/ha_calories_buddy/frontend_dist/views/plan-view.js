@@ -10,6 +10,37 @@ import {
 } from "../utils.js";
 import { renderWorkoutsSubview } from "./workouts-subview.js";
 
+function wireTwoTapConfirm(btn, confirmLabel, onConfirm) {
+  let timer = null;
+  const origText = btn.textContent;
+  const origClass = btn.className;
+
+  const disarm = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    delete btn.dataset.armed;
+    if (btn.isConnected) {
+      btn.textContent = origText;
+      btn.className = origClass;
+    }
+  };
+
+  btn.addEventListener("click", () => {
+    if (btn.dataset.armed === "1") {
+      disarm();
+      onConfirm();
+      return;
+    }
+    btn.dataset.armed = "1";
+    btn.textContent = confirmLabel;
+    btn.classList.remove("secondary", "icon-danger-btn", "active");
+    btn.classList.add("danger");
+    timer = setTimeout(disarm, 3000);
+  });
+}
+
 function groupIngredientsByCourse(ingredients) {
   const hasCourse = (ingredients || []).some((ing) => Boolean(ing.course));
   if (!hasCourse) return null;
@@ -161,6 +192,7 @@ export function renderPlanView(
   const sugTarget = suggestMeta?.target_macros || suggestions[0]?.target_macros || null;
   const sugModeUsed = suggestMeta?.budget_mode_used || suggestions[0]?.budget_mode || "auto";
   const sugSlotLabel = suggestMeta?.meal_slot || suggestions[0]?.meal_slot || "";
+  const feedbackByTitle = planState.feedbackByTitle || {};
 
   container.innerHTML = `
     ${subTabHeader}
@@ -320,6 +352,8 @@ export function renderPlanView(
             const isCovered = item.status === "planned" && Boolean(item.covered_by_log);
             const isInactive = isConsumed || isCovered;
             const isSwapping = planState.swappingItemId === item.plan_item_id;
+            const dishRating =
+              feedbackByTitle[String(item.title || "").trim().toLowerCase()] || null;
             const statusIcon = isConsumed ? "✅" : isCovered ? "🔄" : "📋";
             const statusBadge = isConsumed
               ? `<span class="pill good">${escapeHtml(t(lang, "consumed_badge"))}</span>`
@@ -356,9 +390,9 @@ export function renderPlanView(
                     <button type="button" class="secondary view-plan-recipe-btn" data-idx="${idx}">${escapeHtml(t(lang, "recipe_btn"))}</button>
                     ${!isInactive ? `<button type="button" class="success promote-plan-btn" data-id="${escapeHtml(item.plan_item_id)}">${escapeHtml(t(lang, "log_as_eaten_btn"))}</button>` : ""}
                     ${!isInactive && llmEnabled ? `<button type="button" class="secondary start-swap-btn" data-id="${escapeHtml(item.plan_item_id)}">${escapeHtml(t(lang, "swap_btn"))}</button>` : ""}
-                    <button type="button" class="chip-btn fb-btn" data-title="${escapeHtml(item.title)}" data-rating="like">👍</button>
-                    <button type="button" class="chip-btn fb-btn" data-title="${escapeHtml(item.title)}" data-rating="dislike">👎</button>
-                    <button type="button" class="chip-btn fb-btn" data-title="${escapeHtml(item.title)}" data-rating="never_suggest">🚫</button>
+                    <button type="button" class="chip-btn fb-btn ${dishRating === "like" ? "active" : ""}" data-title="${escapeHtml(item.title)}" data-rating="like" title="${escapeHtml(t(lang, "feedback_rating_like"))}">👍</button>
+                    <button type="button" class="chip-btn fb-btn ${dishRating === "dislike" ? "active" : ""}" data-title="${escapeHtml(item.title)}" data-rating="dislike" title="${escapeHtml(t(lang, "feedback_rating_dislike"))}">👎</button>
+                    <button type="button" class="chip-btn fb-btn ${dishRating === "never_suggest" ? "active" : ""}" data-title="${escapeHtml(item.title)}" data-rating="never_suggest" title="${escapeHtml(t(lang, "feedback_rating_never_suggest"))}">🚫</button>
                   </div>
                 `
                 }
@@ -458,13 +492,19 @@ export function renderPlanView(
     });
   });
 
+  const confirmLabel = t(lang, "confirm_delete_btn");
   container.querySelectorAll(".fb-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      callbacks.onSetFeedback(
-        btn.getAttribute("data-title"),
-        btn.getAttribute("data-rating")
-      );
-    });
+    const title = btn.getAttribute("data-title");
+    const rating = btn.getAttribute("data-rating");
+    if (rating === "never_suggest") {
+      wireTwoTapConfirm(btn, confirmLabel, () => {
+        callbacks.onSetFeedback(title, rating);
+      });
+    } else {
+      btn.addEventListener("click", () => {
+        callbacks.onSetFeedback(title, rating);
+      });
+    }
   });
 
   container.querySelector("#plan-rebalance-btn")?.addEventListener("click", () => {

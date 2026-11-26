@@ -15,7 +15,8 @@ SUPPORTED_LANGUAGES = ["en", "it"]
 DEFAULT_LANGUAGE = "en"
 
 # Frontend / Lovelace auto-registration constants
-FRONTEND_URL_BASE = f"/{DOMAIN}/frontend"
+FRONTEND_LEGACY_URL_BASE = f"/{DOMAIN}/frontend"
+FRONTEND_URL_BASE = f"/{DOMAIN}/frontend/{VERSION}"
 FRONTEND_CARD_FILENAME = "ha-calories-buddy-card.js"
 FRONTEND_CARD_URL = f"{FRONTEND_URL_BASE}/{FRONTEND_CARD_FILENAME}?v={VERSION}"
 

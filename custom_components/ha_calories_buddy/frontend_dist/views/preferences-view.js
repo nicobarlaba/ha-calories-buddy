@@ -19,6 +19,44 @@ function stancePillClass(stance) {
   return "";
 }
 
+function feedbackPillClass(rating) {
+  if (rating === "never_suggest") return "bad";
+  if (rating === "dislike") return "warn";
+  if (rating === "like") return "good";
+  return "";
+}
+
+function wireTwoTapConfirm(btn, confirmLabel, onConfirm) {
+  let timer = null;
+  const origText = btn.textContent;
+  const origClass = btn.className;
+
+  const disarm = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    delete btn.dataset.armed;
+    if (btn.isConnected) {
+      btn.textContent = origText;
+      btn.className = origClass;
+    }
+  };
+
+  btn.addEventListener("click", () => {
+    if (btn.dataset.armed === "1") {
+      disarm();
+      onConfirm();
+      return;
+    }
+    btn.dataset.armed = "1";
+    btn.textContent = confirmLabel;
+    btn.classList.remove("secondary", "icon-danger-btn", "active");
+    btn.classList.add("danger");
+    timer = setTimeout(disarm, 3000);
+  });
+}
+
 export function renderPreferencesView(container, prefState, uiState, callbacks) {
   const lang = uiState.language;
   const entries = prefState.entries || [];
@@ -96,8 +134,11 @@ export function renderPreferencesView(container, prefState, uiState, callbacks) 
              .map(
                (fb) => `
              <div class="food-list-item">
-               <span><strong>${escapeHtml(fb.title)}</strong></span>
-               <span class="pill">${escapeHtml(fb.rating)}</span>
+               <div>
+                 <strong>${escapeHtml(fb.title)}</strong>
+                 <span class="pill ${feedbackPillClass(fb.rating)}">${escapeHtml(t(lang, `feedback_rating_${fb.rating}`) || fb.rating)}</span>
+               </div>
+               <button type="button" class="secondary del-fb-btn" data-id="${escapeHtml(fb.feedback_id)}" title="${escapeHtml(t(lang, "delete_btn"))}">✕</button>
              </div>
            `
              )
@@ -117,9 +158,18 @@ export function renderPreferencesView(container, prefState, uiState, callbacks) 
     });
   });
 
+  const confirmLabel = t(lang, "confirm_delete_btn");
   container.querySelectorAll(".del-pref-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      callbacks.onDeletePreference(btn.getAttribute("data-id"));
+    wireTwoTapConfirm(btn, confirmLabel, () => {
+      const id = btn.getAttribute("data-id");
+      if (id) callbacks.onDeletePreference(id);
+    });
+  });
+
+  container.querySelectorAll(".del-fb-btn").forEach((btn) => {
+    wireTwoTapConfirm(btn, confirmLabel, () => {
+      const id = btn.getAttribute("data-id");
+      if (id) callbacks.onDeleteFeedback?.(id);
     });
   });
 }

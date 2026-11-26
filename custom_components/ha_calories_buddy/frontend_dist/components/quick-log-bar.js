@@ -16,6 +16,7 @@ import {
 export function renderQuickLogBar(container, state, callbacks) {
   const { language, llmEnabled, mealSlots, busy, selectedAiSlot } = state;
   const slots = mealSlots && mealSlots.length ? mealSlots : [{ name: "Breakfast" }, { name: "Lunch" }, { name: "Snack" }, { name: "Dinner" }];
+  let activeAiSlot = selectedAiSlot || null;
 
   container.innerHTML = `
     <div class="quick-bar">
@@ -34,11 +35,11 @@ export function renderQuickLogBar(container, state, callbacks) {
         llmEnabled
           ? `<div class="quick-actions">
               <span class="hint-text">${escapeHtml(t(language, "meal_slot_label"))}:</span>
-              <button type="button" class="chip-btn ai-slot-chip ${!selectedAiSlot ? "active" : ""}" data-slot="">${escapeHtml(t(language, "auto_slot_option"))}</button>
+              <button type="button" class="chip-btn ai-slot-chip ${!activeAiSlot ? "active" : ""}" data-slot="">${escapeHtml(t(language, "auto_slot_option"))}</button>
               ${slots
                 .map(
                   (s) =>
-                    `<button type="button" class="chip-btn ai-slot-chip ${selectedAiSlot === s.name ? "active" : ""}" data-slot="${escapeHtml(s.name)}">${escapeHtml(s.name)}</button>`
+                    `<button type="button" class="chip-btn ai-slot-chip ${activeAiSlot === s.name ? "active" : ""}" data-slot="${escapeHtml(s.name)}">${escapeHtml(s.name)}</button>`
                 )
                 .join("")}
             </div>`
@@ -54,11 +55,18 @@ export function renderQuickLogBar(container, state, callbacks) {
 
   const input = container.querySelector("#quick-text-input");
   const aiBtn = container.querySelector("#quick-ai-btn");
+  if (input && state.quickTextDraft) {
+    input.value = state.quickTextDraft;
+  }
+  input?.addEventListener("input", () => {
+    callbacks.onQuickTextChange?.(input.value);
+  });
   const submitAi = () => {
     const val = (input?.value || "").trim();
     if (val) {
-      callbacks.onLogText(val, state.selectedAiSlot || null);
+      callbacks.onLogText(val, activeAiSlot);
       input.value = "";
+      callbacks.onQuickTextChange?.("");
     }
   };
   aiBtn?.addEventListener("click", submitAi);
@@ -69,9 +77,15 @@ export function renderQuickLogBar(container, state, callbacks) {
     }
   });
 
-  container.querySelectorAll(".ai-slot-chip").forEach((chip) => {
+  const aiSlotChips = container.querySelectorAll(".ai-slot-chip");
+  aiSlotChips.forEach((chip) => {
     chip.addEventListener("click", () => {
       const slot = chip.getAttribute("data-slot") || null;
+      activeAiSlot = slot;
+      aiSlotChips.forEach((c) => {
+        const cSlot = c.getAttribute("data-slot") || null;
+        c.classList.toggle("active", cSlot === activeAiSlot);
+      });
       callbacks.onSelectAiSlot?.(slot);
     });
   });
@@ -91,17 +105,29 @@ export function renderQuickLogBar(container, state, callbacks) {
 
 function openManualSearchModal(host, ctx, onLogItem) {
   const { language, slots, api, personId } = ctx;
+  let searchQuery = "";
   let searchResults = [];
   let selectedFood = null;
   let selectedQty = 100;
   let selectedUnit = "g";
+  let selectedState = "ready_to_eat";
   let chosenSlot = pickDefaultSlotForNow(slots);
+  let listScrollTop = 0;
+
+  const closeManualModal = () => {
+    host.innerHTML = "";
+    host.dispatchEvent(new CustomEvent("manual-modal-closed", { bubbles: true }));
+  };
 
   const selectFoodItem = (food) => {
     selectedFood = food || null;
     const def = getDefaultUnitAndQty(selectedFood);
     selectedQty = def.quantity;
     selectedUnit = def.unit;
+    selectedState =
+      selectedFood && ["raw", "cooked", "ready_to_eat"].includes(selectedFood.preparation_state)
+        ? selectedFood.preparation_state
+        : "ready_to_eat";
   };
 
   const renderApproxText = (qty, unit, food) => {
@@ -112,13 +138,14 @@ function openManualSearchModal(host, ctx, onLogItem) {
   };
 
   const renderModal = () => {
+    const prevList = host.querySelector("#manual-search-list");
+    if (prevList) listScrollTop = prevList.scrollTop;
+    const prevQ = host.querySelector("#manual-search-q");
+    if (prevQ) searchQuery = prevQ.value;
+
     const unitOptions = selectedFood
       ? getUnitOptionsForFood(selectedFood, language, selectedUnit)
       : [];
-    const selState =
-      selectedFood && ["raw", "cooked", "ready_to_eat"].includes(selectedFood.preparation_state)
-        ? selectedFood.preparation_state
-        : "ready_to_eat";
     host.innerHTML = `
       <div class="modal-backdrop">
         <div class="modal-panel">
@@ -127,7 +154,7 @@ function openManualSearchModal(host, ctx, onLogItem) {
             <button type="button" class="secondary" id="close-manual-modal">✕</button>
           </div>
           <div class="quick-input-row" style="margin-bottom: 10px;">
-            <input type="text" id="manual-search-q" placeholder="${escapeHtml(t(language, "search_foods_placeholder"))}" />
+            <input type="text" id="manual-search-q" value="${escapeHtml(searchQuery)}" placeholder="${escapeHtml(t(language, "search_foods_placeholder"))}" />
             <button type="button" id="manual-search-go">${escapeHtml(t(language, "search_btn"))}</button>
           </div>
           <div id="manual-search-list" style="max-height: 200px; overflow-y: auto; margin-bottom: 10px;">
@@ -170,9 +197,9 @@ function openManualSearchModal(host, ctx, onLogItem) {
                   <div class="form-field">
                     <label>${escapeHtml(t(language, "state_label"))}</label>
                     <select id="manual-state">
-                      <option value="raw" ${selState === "raw" ? "selected" : ""}>${escapeHtml(t(language, "state_raw"))}</option>
-                      <option value="cooked" ${selState === "cooked" ? "selected" : ""}>${escapeHtml(t(language, "state_cooked"))}</option>
-                      <option value="ready_to_eat" ${selState === "ready_to_eat" ? "selected" : ""}>${escapeHtml(t(language, "state_ready_to_eat"))}</option>
+                      <option value="raw" ${selectedState === "raw" ? "selected" : ""}>${escapeHtml(t(language, "state_raw"))}</option>
+                      <option value="cooked" ${selectedState === "cooked" ? "selected" : ""}>${escapeHtml(t(language, "state_cooked"))}</option>
+                      <option value="ready_to_eat" ${selectedState === "ready_to_eat" ? "selected" : ""}>${escapeHtml(t(language, "state_ready_to_eat"))}</option>
                     </select>
                   </div>
                   <div class="form-field">
@@ -198,23 +225,31 @@ function openManualSearchModal(host, ctx, onLogItem) {
       </div>
     `;
 
-    host.querySelector("#close-manual-modal")?.addEventListener("click", () => {
-      host.innerHTML = "";
-    });
+    const nextList = host.querySelector("#manual-search-list");
+    if (nextList && listScrollTop > 0) {
+      nextList.scrollTop = listScrollTop;
+    }
+
+    host.querySelector("#close-manual-modal")?.addEventListener("click", closeManualModal);
 
     const runSearch = async () => {
       const q = (host.querySelector("#manual-search-q")?.value || "").trim();
       if (!q) return;
+      searchQuery = q;
+      listScrollTop = 0;
       const resp = await api.searchFoods(personId, q, true, { limit: 25, offset: 0 });
+      if (!host.isConnected || !host.innerHTML) return;
       searchResults = resp.foods || [];
       selectFoodItem(searchResults[0] || null);
       renderModal();
-      const qInput = host.querySelector("#manual-search-q");
-      if (qInput) qInput.value = q;
     };
 
     host.querySelector("#manual-search-go")?.addEventListener("click", runSearch);
-    host.querySelector("#manual-search-q")?.addEventListener("keydown", (ev) => {
+    const qInput = host.querySelector("#manual-search-q");
+    qInput?.addEventListener("input", () => {
+      searchQuery = qInput.value;
+    });
+    qInput?.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
         ev.preventDefault();
         runSearch();
@@ -239,11 +274,17 @@ function openManualSearchModal(host, ctx, onLogItem) {
     };
     host.querySelector("#manual-qty")?.addEventListener("input", updateManualPreview);
     host.querySelector("#manual-unit")?.addEventListener("change", updateManualPreview);
+    host.querySelector("#manual-state")?.addEventListener("change", (ev) => {
+      selectedState = ev.target.value || "ready_to_eat";
+    });
 
-    host.querySelectorAll(".manual-slot-chip").forEach((chip) => {
+    const manualSlotChips = host.querySelectorAll(".manual-slot-chip");
+    manualSlotChips.forEach((chip) => {
       chip.addEventListener("click", () => {
         chosenSlot = chip.getAttribute("data-slot") || chosenSlot;
-        renderModal();
+        manualSlotChips.forEach((c) => {
+          c.classList.toggle("active", c.getAttribute("data-slot") === chosenSlot);
+        });
       });
     });
 
@@ -251,8 +292,8 @@ function openManualSearchModal(host, ctx, onLogItem) {
       if (!selectedFood) return;
       const qty = Number(host.querySelector("#manual-qty")?.value || 100);
       const unit = (host.querySelector("#manual-unit")?.value || "g").trim();
-      const state = host.querySelector("#manual-state")?.value || "unspecified";
-      host.innerHTML = "";
+      const state = host.querySelector("#manual-state")?.value || selectedState || "unspecified";
+      closeManualModal();
       await onLogItem({
         food_id: selectedFood.food_id,
         name: localizedFoodName(selectedFood, language),

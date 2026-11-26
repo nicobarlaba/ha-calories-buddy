@@ -11,15 +11,18 @@ import {
   round1,
 } from "../utils.js";
 
-export function openBarcodeScannerModal(host, ctx, callbacks) {
+export function openBarcodeScannerModal(host, ctx, callbacks = {}) {
+  if (!host) return { destroy: () => {} };
   const { language, api, personId, mealSlots, pickOnly } = ctx;
   const slots = mealSlots && mealSlots.length ? mealSlots : [{ name: "Breakfast" }, { name: "Lunch" }, { name: "Snack" }, { name: "Dinner" }];
   const hasNativeDetector = "BarcodeDetector" in window;
   const isSecure = window.isSecureContext || ["localhost", "127.0.0.1"].includes(window.location.hostname);
 
+  let closed = false;
   let stream = null;
   let rafId = null;
   let scanning = false;
+  let lastDetectAt = 0;
   let statusMsg = "";
   let saving = false;
   let currentEan = "";
@@ -39,12 +42,25 @@ export function openBarcodeScannerModal(host, ctx, callbacks) {
     }
   };
 
+  const onVisibilityChange = () => {
+    if (document.hidden && scanning) {
+      stopCamera();
+      if (!closed) render();
+    }
+  };
+  document.addEventListener("visibilitychange", onVisibilityChange);
+
   const closeModal = () => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener("visibilitychange", onVisibilityChange);
     stopCamera();
     host.innerHTML = "";
+    callbacks?.onClose?.();
   };
 
   const doLookup = async (ean) => {
+    if (closed) return;
     const clean = String(ean || "").trim();
     if (!clean) return;
     currentEan = clean;
@@ -54,18 +70,21 @@ export function openBarcodeScannerModal(host, ctx, callbacks) {
     render();
     try {
       const resp = await api.lookupBarcode(personId, clean);
+      if (closed) return;
       if (resp?.food) {
         foundFood = resp.food;
       } else {
         notFound = true;
       }
     } catch (err) {
+      if (closed) return;
       statusMsg = err?.message || "Lookup failed";
     }
-    render();
+    if (!closed) render();
   };
 
   const startCamera = async () => {
+    if (closed) return;
     if (!navigator.mediaDevices?.getUserMedia || !hasNativeDetector) {
       statusMsg = t(language, "camera_https_hint");
       render();
@@ -73,27 +92,57 @@ export function openBarcodeScannerModal(host, ctx, callbacks) {
     }
     try {
       statusMsg = "";
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" } },
+      const mediaStream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: "environment" },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
         audio: false,
       });
+      if (closed || document.hidden) {
+        mediaStream.getTracks().forEach((tr) => tr.stop());
+        return;
+      }
+      stopCamera();
+      stream = mediaStream;
       scanning = true;
+      lastDetectAt = 0;
       render();
       const video = host.querySelector("#barcode-video");
-      if (video) {
-        video.srcObject = stream;
-        await video.play();
+      if (!video) {
+        stopCamera();
+        return;
+      }
+      video.srcObject = stream;
+      await video.play();
+      if (closed || !scanning || !video.isConnected) {
+        stopCamera();
+        return;
       }
       const detector = new window.BarcodeDetector({
         formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128"],
       });
       const tick = async () => {
-        if (!scanning || !video || video.readyState < 2) {
-          if (scanning) rafId = requestAnimationFrame(tick);
+        rafId = null;
+        if (closed || !scanning || !video || !video.isConnected) {
           return;
         }
+        if (video.readyState < 2) {
+          rafId = requestAnimationFrame(tick);
+          return;
+        }
+        const now = performance.now();
+        if (now - lastDetectAt < 150) {
+          rafId = requestAnimationFrame(tick);
+          return;
+        }
+        lastDetectAt = now;
         try {
           const codes = await detector.detect(video);
+          if (closed || !scanning || !video.isConnected) {
+            return;
+          }
           if (codes && codes.length > 0 && codes[0].rawValue) {
             stopCamera();
             await doLookup(codes[0].rawValue);
@@ -102,18 +151,21 @@ export function openBarcodeScannerModal(host, ctx, callbacks) {
         } catch {
           // Ignore single frame decode error
         }
-        if (scanning) rafId = requestAnimationFrame(tick);
+        if (!closed && scanning && video.isConnected) {
+          rafId = requestAnimationFrame(tick);
+        }
       };
       rafId = requestAnimationFrame(tick);
     } catch (err) {
       stopCamera();
+      if (closed) return;
       statusMsg = err?.message || t(language, "camera_https_hint");
       render();
     }
   };
 
   const decodePhotoFile = async (file) => {
-    if (!file) return;
+    if (!file || closed) return;
     stopCamera();
     statusMsg = t(language, "decoding_photo");
     foundFood = null;
@@ -126,6 +178,7 @@ export function openBarcodeScannerModal(host, ctx, callbacks) {
       if (typeof createImageBitmap === "function") {
         const bitmap = await createImageBitmap(file);
         try {
+          if (closed) return;
           decoded = await decodeBarcodeFromImageSource(bitmap);
         } finally {
           bitmap.close?.();
@@ -138,9 +191,11 @@ export function openBarcodeScannerModal(host, ctx, callbacks) {
           img.onerror = reject;
           img.src = objectUrl;
         });
+        if (closed) return;
         decoded = await decodeBarcodeFromImageSource(img);
       }
 
+      if (closed) return;
       if (decoded) {
         await doLookup(decoded);
       } else {
@@ -148,6 +203,7 @@ export function openBarcodeScannerModal(host, ctx, callbacks) {
         render();
       }
     } catch (err) {
+      if (closed) return;
       statusMsg = err?.message || t(language, "photo_barcode_not_found");
       render();
     } finally {
@@ -156,6 +212,7 @@ export function openBarcodeScannerModal(host, ctx, callbacks) {
   };
 
   const render = () => {
+    if (closed || !host) return;
     const draft = foundFood || (notFound
       ? {
           food_id: null,
@@ -318,10 +375,13 @@ export function openBarcodeScannerModal(host, ctx, callbacks) {
       }
     });
 
-    host.querySelectorAll(".bc-slot-chip").forEach((chip) => {
+    const bcSlotChips = host.querySelectorAll(".bc-slot-chip");
+    bcSlotChips.forEach((chip) => {
       chip.addEventListener("click", () => {
         chosenSlot = chip.getAttribute("data-slot") || chosenSlot;
-        render();
+        bcSlotChips.forEach((c) => {
+          c.classList.toggle("active", c.getAttribute("data-slot") === chosenSlot);
+        });
       });
     });
 
@@ -341,15 +401,18 @@ export function openBarcodeScannerModal(host, ctx, callbacks) {
     });
 
     host.querySelector("#bc-save-global")?.addEventListener("click", async () => {
-      if (saving) return;
+      if (saving || closed) return;
+      const foodPayload = collectFoodPayload();
       saving = true;
       statusMsg = "";
       render();
       try {
-        const saved = await api.saveFood(personId, collectFoodPayload());
+        const saved = await api.saveFood(personId, foodPayload);
+        if (closed) return;
         closeModal();
         await callbacks.onVaultUpdated?.(saved?.food || null);
       } catch (err) {
+        if (closed) return;
         saving = false;
         statusMsg = err?.message || t(language, "save_failed");
         render();
@@ -357,21 +420,24 @@ export function openBarcodeScannerModal(host, ctx, callbacks) {
     });
 
     host.querySelector("#bc-pick-use")?.addEventListener("click", async () => {
-      if (saving) return;
+      if (saving || closed) return;
       if (foundFood && foundFood.food_id) {
         const picked = foundFood;
         closeModal();
         await callbacks.onSelectFood?.(picked);
         return;
       }
+      const foodPayload = collectFoodPayload();
       saving = true;
       statusMsg = "";
       render();
       try {
-        const saved = await api.saveFood(personId, collectFoodPayload());
+        const saved = await api.saveFood(personId, foodPayload);
+        if (closed) return;
         closeModal();
         await callbacks.onSelectFood?.(saved?.food || null);
       } catch (err) {
+        if (closed) return;
         saving = false;
         statusMsg = err?.message || t(language, "save_failed");
         render();
@@ -379,14 +445,16 @@ export function openBarcodeScannerModal(host, ctx, callbacks) {
     });
 
     host.querySelector("#bc-save-and-log")?.addEventListener("click", async () => {
-      if (saving) return;
+      if (saving || closed) return;
+      const foodPayload = collectFoodPayload();
+      const qty = Number(host.querySelector("#bc-qty")?.value || 100);
+      const unit = (host.querySelector("#bc-unit")?.value || "g").trim();
       saving = true;
       statusMsg = "";
       render();
       try {
-        const saved = await api.saveFood(personId, collectFoodPayload());
-        const qty = Number(host.querySelector("#bc-qty")?.value || 100);
-        const unit = (host.querySelector("#bc-unit")?.value || "g").trim();
+        const saved = await api.saveFood(personId, foodPayload);
+        if (closed) return;
         closeModal();
         await callbacks.onLogFood({
           food_id: saved.food.food_id,
@@ -397,6 +465,7 @@ export function openBarcodeScannerModal(host, ctx, callbacks) {
           meal_slot: chosenSlot,
         });
       } catch (err) {
+        if (closed) return;
         saving = false;
         statusMsg = err?.message || t(language, "save_failed");
         render();
@@ -405,4 +474,5 @@ export function openBarcodeScannerModal(host, ctx, callbacks) {
   };
 
   render();
+  return { destroy: closeModal };
 }

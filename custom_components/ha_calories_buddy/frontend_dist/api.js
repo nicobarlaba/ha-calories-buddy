@@ -217,6 +217,13 @@ export class CaloriesBuddyApi {
     });
   }
 
+  deleteMealFeedback(personId, feedbackId) {
+    return this.call("delete_meal_feedback", {
+      ...(personId ? { person_id: personId } : {}),
+      feedback_id: feedbackId,
+    });
+  }
+
   listRecipes(personId, query = "", opts = {}) {
     const payload = {
       ...(personId ? { person_id: personId } : {}),

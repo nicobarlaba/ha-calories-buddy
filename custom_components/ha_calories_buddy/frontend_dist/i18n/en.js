@@ -299,4 +299,10 @@ export const EN = {
   recipe_ai_parsed_from: "Parsed",
   recipe_unmatched_hint: "Unlinked — will resolve/estimate on save",
   unit_approx_preview: "≈ {grams}g · {kcal} kcal",
+  confirm_delete_btn: "Confirm?",
+  feedback_saved_toast: "Dish rating saved",
+  feedback_deleted_toast: "Dish rating removed",
+  feedback_rating_like: "Liked",
+  feedback_rating_dislike: "Disliked",
+  feedback_rating_never_suggest: "Never suggest",
 };
