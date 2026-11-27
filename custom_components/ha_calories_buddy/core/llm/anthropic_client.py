@@ -50,13 +50,20 @@ class AnthropicClient(LLMClient):
             "model": self._config.model or "claude-sonnet-4-5",
             "max_tokens": 8192,
             "temperature": self._config.temperature,
-            "system": system_prompt,
+            "system": [
+                {
+                    "type": "text",
+                    "text": system_prompt,
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
             "messages": [{"role": "user", "content": user_prompt}],
             "tools": [
                 {
                     "name": "structured_output",
                     "description": "Emit structured JSON matching the required schema.",
                     "input_schema": schema,
+                    "cache_control": {"type": "ephemeral"},
                 }
             ],
             "tool_choice": {"type": "tool", "name": "structured_output"},

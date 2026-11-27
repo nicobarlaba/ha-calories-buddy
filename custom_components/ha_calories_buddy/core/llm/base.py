@@ -74,6 +74,27 @@ def extract_retry_after(resp: aiohttp.ClientResponse) -> float | None:
     return parse_retry_after(headers.get("Retry-After"))
 
 
+_MAX_VALIDATION_ERRORS_SHOWN = 8
+
+
+def format_validation_error(exc: ValidationError | ValueError) -> str:
+    """Format Pydantic/JSON validation errors compactly without URLs or input dumps."""
+    if isinstance(exc, ValidationError):
+        raw_errors = exc.errors(include_url=False, include_input=False)
+        if raw_errors:
+            lines: list[str] = []
+            for err in raw_errors[:_MAX_VALIDATION_ERRORS_SHOWN]:
+                loc_parts = err.get("loc", ())
+                loc = ".".join(str(part) for part in loc_parts) if loc_parts else "root"
+                msg = str(err.get("msg", "invalid value"))
+                lines.append(f"{loc}: {msg}")
+            remaining = len(raw_errors) - _MAX_VALIDATION_ERRORS_SHOWN
+            if remaining > 0:
+                lines.append(f"... (+{remaining} more validation errors)")
+            return "\n".join(lines)
+    return str(exc)[:400]
+
+
 def strip_markdown_json_fences(raw: str) -> str:
     """Extract clean JSON text even if wrapped in markdown fences or prose."""
     text = raw.strip()
@@ -207,6 +228,7 @@ class LLMClient(ABC):
                     return response_model.model_validate_json(cleaned)
                 except (ValidationError, ValueError) as exc:
                     last_error = exc
+                    error_summary = format_validation_error(exc)
                     log_event(
                         _LOGGER,
                         logging.WARNING,
@@ -216,12 +238,17 @@ class LLMClient(ABC):
                     )
                     current_user_prompt = (
                         f"{user_prompt}\n\n"
-                        f"Your previous JSON output failed validation with error:\n{exc}\n"
+                        f"Your previous JSON output failed validation with error:\n{error_summary}\n"
                         "Return ONLY valid JSON strictly matching the required schema."
                     )
 
+            last_summary = (
+                format_validation_error(last_error)
+                if isinstance(last_error, (ValidationError, ValueError))
+                else str(last_error)
+            )
             raise LLMSchemaValidationError(
-                f"Model failed schema validation after {self._config.max_retries + 1} attempts: {last_error}"
+                f"Model failed schema validation after {self._config.max_retries + 1} attempts: {last_summary}"
             )
         finally:
             _CURRENT_DEADLINE.reset(token)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import date, timedelta
@@ -10,11 +11,13 @@ from custom_components.ha_calories_buddy.core.i18n import format_message
 from custom_components.ha_calories_buddy.core.llm.base import LLMError
 from custom_components.ha_calories_buddy.core.logging import get_logger, log_event
 from custom_components.ha_calories_buddy.core.models import (
+    EffectiveFood,
     Macros,
     MealPlanItem,
     PersonProfile,
     PlanItemStatus,
     PlannedIngredient,
+    PreparationState,
     RebalanceResult,
     RecipeDetail,
     Sex,
@@ -34,13 +37,20 @@ from custom_components.ha_calories_buddy.core.planner.meal_planner import (
 from custom_components.ha_calories_buddy.core.planner.slot_resolver import (
     extract_logged_slot_keys,
 )
-from custom_components.ha_calories_buddy.core.storage.meal_repo import MealRepository
+from custom_components.ha_calories_buddy.core.storage.meal_repo import (
+    MealRepository,
+    compute_daily_totals_from_meals,
+)
 from custom_components.ha_calories_buddy.core.storage.plan_repo import (
     MealPlanRepository,
 )
 from custom_components.ha_calories_buddy.core.storage.seeder import normalize_text
 
 _LOGGER = get_logger(__name__)
+_RESOLVE_CONCURRENCY = 4
+
+RebalanceResolveKey = tuple[str, str, str, PreparationState]
+RebalanceResolveCache = dict[RebalanceResolveKey, EffectiveFood | None]
 
 
 class MealRebalancerService:
@@ -68,7 +78,10 @@ class MealRebalancerService:
         allow_llm_swap: bool = True,
     ) -> RebalanceResult:
         """Recalibrate remaining planned meals on target_date to close the daily macro gap."""
-        totals = await self._meal_repo.get_daily_totals(profile.person_id, target_date)
+        logged_meals = await self._meal_repo.list_meals_for_date(
+            profile.person_id, target_date
+        )
+        totals = compute_daily_totals_from_meals(logged_meals, target_date)
         consumed = totals.consumed
         remaining_budget = Macros(
             kcal=max(0.0, daily_targets.target_kcal - consumed.kcal),
@@ -76,10 +89,6 @@ class MealRebalancerService:
             carbs_g=max(0.0, daily_targets.carbs_g - consumed.carbs_g),
             fat_g=max(0.0, daily_targets.fat_g - consumed.fat_g),
             fiber_g=max(0.0, daily_targets.fiber_g - (consumed.fiber_g or 0.0)),
-        )
-
-        logged_meals = await self._meal_repo.list_meals_for_date(
-            profile.person_id, target_date
         )
         logged_slots = extract_logged_slot_keys(logged_meals)
 
@@ -112,10 +121,12 @@ class MealRebalancerService:
             warnings.append("over_budget_suggest_multiday")
 
         # Stage 1: fast deterministic re-scaling (0 LLM calls)
+        resolve_cache: RebalanceResolveCache = {}
         rescaled_items, fit_warning = await self._deterministic_rescale_items(
             profile=profile,
             items=remaining_items,
             remaining_budget=remaining_budget,
+            resolve_cache=resolve_cache,
         )
 
         # Stage 2: swap remaining slots via Chef LLM if scaling hit hard culinary limits
@@ -154,8 +165,7 @@ class MealRebalancerService:
                 warnings.append("llm_unavailable_kept_rescaled")
 
         if not used_swap:
-            for item in rescaled_items:
-                await self._plan_repo.replace_plan_item(item)
+            await self._plan_repo.replace_plan_items_batch(rescaled_items)
 
         log_event(
             _LOGGER,
@@ -200,6 +210,7 @@ class MealRebalancerService:
         updated_items: list[MealPlanItem] = []
         updated_days: list[date] = []
         warnings: list[str] = []
+        resolve_cache: RebalanceResolveCache = {}
 
         for offset in range(1, clamped_days + 1):
             day_date = start_date + timedelta(days=offset)
@@ -229,22 +240,22 @@ class MealRebalancerService:
                 fat_g=round(new_fat, 1),
                 fiber_g=cur.fiber_g or default_fiber_target_g(new_kcal),
             )
-            await self._plan_repo.update_plan_day_targets(
-                plan_day.plan_day_id, new_target
-            )
 
             planned_items = [
                 it for it in plan_day.items if it.status == PlanItemStatus.PLANNED
             ]
+            day_rescaled: list[MealPlanItem] = []
             if planned_items:
                 day_rescaled, _ = await self._deterministic_rescale_items(
                     profile=profile,
                     items=planned_items,
                     remaining_budget=new_target,
+                    resolve_cache=resolve_cache,
                 )
-                for it in day_rescaled:
-                    await self._plan_repo.replace_plan_item(it)
-                updated_items.extend(day_rescaled)
+            await self._plan_repo.save_rebalanced_day(
+                plan_day.plan_day_id, new_target, day_rescaled
+            )
+            updated_items.extend(day_rescaled)
             updated_days.append(day_date)
 
         zero_macros = Macros(kcal=0.0, protein_g=0.0, carbs_g=0.0, fat_g=0.0, fiber_g=0.0)
@@ -273,11 +284,46 @@ class MealRebalancerService:
         profile: PersonProfile,
         items: list[MealPlanItem],
         remaining_budget: Macros,
+        resolve_cache: RebalanceResolveCache | None = None,
     ) -> tuple[list[MealPlanItem], bool]:
+        cache = resolve_cache if resolve_cache is not None else {}
         total_weight = sum(max(it.macros.kcal, 100.0) for it in items)
-        skeletons: list[tuple[str, list[ScalableIngredientInput], Macros]] = []
+
+        parsed_by_item: list[list[PlannedIngredient]] = []
+        uncached: dict[RebalanceResolveKey, PlannedIngredient] = {}
 
         for it in items:
+            raw_ings = json.loads(it.ingredients_json or "[]")
+            ings = [PlannedIngredient.model_validate(raw) for raw in raw_ings]
+            parsed_by_item.append(ings)
+            for ing in ings:
+                key = self._ingredient_cache_key(ing)
+                if key not in cache and key not in uncached:
+                    uncached[key] = ing
+
+        if uncached:
+            semaphore = asyncio.Semaphore(_RESOLVE_CONCURRENCY)
+            keys = list(uncached.keys())
+
+            async def _resolve_one(ing: PlannedIngredient) -> EffectiveFood | None:
+                async with semaphore:
+                    return await self._resolver.resolve_food_candidate(
+                        person_id=profile.person_id,
+                        name=ing.name,
+                        brand=ing.brand,
+                        food_id=ing.food_id,
+                        state=ing.preparation_state,
+                        language=profile.language,
+                    )
+
+            resolved_batch = await asyncio.gather(
+                *(_resolve_one(uncached[key]) for key in keys)
+            )
+            for key, food in zip(keys, resolved_batch, strict=True):
+                cache[key] = food
+
+        skeletons: list[tuple[str, list[ScalableIngredientInput], Macros]] = []
+        for it, ings in zip(items, parsed_by_item, strict=True):
             share = max(it.macros.kcal, 100.0) / total_weight
             slot_budget = Macros(
                 kcal=max(80.0, remaining_budget.kcal * share),
@@ -286,28 +332,17 @@ class MealRebalancerService:
                 fat_g=max(1.0, remaining_budget.fat_g * share),
                 fiber_g=(remaining_budget.fiber_g or 0.0) * share,
             )
-            raw_ings = json.loads(it.ingredients_json or "[]")
-            scalable: list[ScalableIngredientInput] = []
-            for raw in raw_ings:
-                ing = PlannedIngredient.model_validate(raw)
-                food = await self._resolver.resolve_food_candidate(
-                    person_id=profile.person_id,
+            scalable = [
+                ScalableIngredientInput(
                     name=ing.name,
+                    food=cache.get(self._ingredient_cache_key(ing)),
+                    proposed_grams=ing.grams,
+                    preparation_state=ing.preparation_state,
+                    role=ing.role,
                     brand=ing.brand,
-                    food_id=ing.food_id,
-                    state=ing.preparation_state,
-                    language=profile.language,
                 )
-                scalable.append(
-                    ScalableIngredientInput(
-                        name=ing.name,
-                        food=food,
-                        proposed_grams=ing.grams,
-                        preparation_state=ing.preparation_state,
-                        role=ing.role,
-                        brand=ing.brand,
-                    )
-                )
+                for ing in ings
+            ]
             skeletons.append((it.meal_slot, scalable, slot_budget))
 
         scaled_meals, _, day_warn = scale_day_meals(skeletons, remaining_budget)
@@ -336,3 +371,12 @@ class MealRebalancerService:
                 )
             )
         return result, day_warn
+
+    @staticmethod
+    def _ingredient_cache_key(ing: PlannedIngredient) -> RebalanceResolveKey:
+        return (
+            ing.food_id or "",
+            normalize_text(ing.name),
+            normalize_text(ing.brand or ""),
+            ing.preparation_state,
+        )

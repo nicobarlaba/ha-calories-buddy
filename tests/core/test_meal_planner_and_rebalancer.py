@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,15 @@ import aiohttp
 import pytest
 from pydantic import BaseModel
 
+from custom_components.ha_calories_buddy.core.llm.anthropic_client import (
+    AnthropicClient,
+)
 from custom_components.ha_calories_buddy.core.llm.base import LLMClient
+from custom_components.ha_calories_buddy.core.llm.gemini_client import (
+    GeminiClient,
+    _cached_gemini_schema,
+    sanitize_gemini_schema,
+)
 from custom_components.ha_calories_buddy.core.llm.prompts.food_estimate import (
     EstimatedFoodSchema,
 )
@@ -21,6 +30,7 @@ from custom_components.ha_calories_buddy.core.llm.prompts.meal_plan import (
     PlannedIngredientSpec,
     PlannedMealSkeleton,
     SingleMealSwapSchema,
+    build_day_plan_prompts,
 )
 from custom_components.ha_calories_buddy.core.models import (
     ActivityLevel,
@@ -45,8 +55,14 @@ from custom_components.ha_calories_buddy.core.physiology.targets import TargetRe
 from custom_components.ha_calories_buddy.core.planner.meal_planner import (
     HardConstraintViolationError,
     MealPlannerService,
+    _find_sweet_slot_savory_item,
+    _primary_anchor_pair,
+)
+from custom_components.ha_calories_buddy.core.planner.planner_generation import (
+    resolve_day_concurrency,
 )
 from custom_components.ha_calories_buddy.core.planner.preferences import (
+    PreferenceContext,
     PreferenceEngine,
 )
 from custom_components.ha_calories_buddy.core.planner.rebalancer import (
@@ -70,6 +86,7 @@ from custom_components.ha_calories_buddy.core.storage.profile_repo import (
 from custom_components.ha_calories_buddy.core.storage.seeder import (
     seed_database_if_empty,
 )
+from tests.core.http_mock import FakeClientSession
 
 
 class ScriptedLLMClient(LLMClient):
@@ -997,5 +1014,449 @@ async def test_v025_six_slot_day_plan_sweet_snack_retry_and_raw_cooked_norm(
         swapped = await planner.swap_plan_meal(profile, dinner_snack.plan_item_id)
         assert "Ricotta" in swapped.title
         assert "QUALITY IMPROVEMENT NEEDED" in client.prompts_seen[3]
+    finally:
+        await client._session.close()
+
+
+class _ParallelWaveLLMClient(LLMClient):
+    """Async LLM double that sleeps to prove true parallel wave overlap and records prompts."""
+
+    def __init__(self, *, provider: str = "anthropic", delay_s: float = 0.04) -> None:
+        super().__init__(
+            LLMConfig(provider=provider, model="test-cloud", max_retries=1),
+            aiohttp.ClientSession(),
+        )
+        self._delay_s = delay_s
+        self.active = 0
+        self.peak_active = 0
+        self.calls: list[tuple[str, str]] = []
+
+    async def _raw_structured_completion(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        response_model: type[BaseModel],
+    ) -> str:
+        self.active += 1
+        self.peak_active = max(self.peak_active, self.active)
+        self.calls.append((system_prompt, user_prompt))
+        try:
+            await asyncio.sleep(self._delay_s)
+            # Extract plan date to emit unique dish titles per generated day
+            plan_date_line = next(
+                (line for line in user_prompt.splitlines() if line.startswith("Plan date:")),
+                "Plan date: unknown",
+            )
+            tag = plan_date_line.split(":", 1)[1].strip()
+            base = _safe_day_skeletons()
+            for meal in base.meals:
+                meal.title = f"{meal.title} [{tag}]"
+            return base.model_dump_json()
+        finally:
+            self.active -= 1
+
+    async def health_check(self) -> bool:
+        return True
+
+
+async def test_parallel_multiday_waves_variety_cues_and_meal_prep(
+    ctx: dict[str, Any],
+) -> None:
+    """Verify cloud parallel wave overlap, distinct variety_cues, Wave B previous_titles, and meal_prep reuse."""
+    profile: PersonProfile = ctx["profile"]
+    start = date(2026, 6, 1)
+    daily_targets = TargetResult(
+        target_kcal=2300.0,
+        protein_g=155.0,
+        carbs_g=250.0,
+        fat_g=70.0,
+        fiber_g=32.0,
+        mode=TargetMode.PHYSIOLOGY,
+    )
+
+    client = _ParallelWaveLLMClient(provider="anthropic", delay_s=0.05)
+    local_client = ScriptedLLMClient([])
+    try:
+        # Auto concurrency resolves 1 for local providers and 3 for cloud providers
+        assert resolve_day_concurrency(local_client) == 1
+        assert resolve_day_concurrency(client) == 3
+        assert resolve_day_concurrency(client, max_concurrent_days=2) == 2
+
+        # 7-day plan with meal_prep_mode=True -> 4 generated days (offsets 0, 2, 4 in Wave A; 6 in Wave B)
+        # and 3 reused days (offsets 1=0, 3=2, 5=4)
+        planner = MealPlannerService(
+            plan_repo=ctx["plan_repo"],
+            meal_repo=ctx["meal_repo"],
+            preference_engine=ctx["pref_engine"],
+            resolver=ctx["resolver"],
+            llm_client_getter=lambda _p: client,
+            max_concurrent_days=3,
+        )
+        plan = await planner.generate_meal_plan(
+            profile,
+            start_date=start,
+            daily_targets=daily_targets,
+            options=PlanGenerationOptions(num_days=7, meal_prep_mode=True),
+            reference_today=start,
+        )
+
+        assert len(plan.days) == 7
+        assert len(client.calls) == 4
+        # Wave A ran all 3 days concurrently
+        assert client.peak_active == 3
+
+        wave_a_prompts = [usr for _, usr in client.calls[:3]]
+        wave_b_prompt = client.calls[3][1]
+
+        # Each parallel day in Wave A received a distinct rotating variety_cue
+        variety_lines = [
+            next(line for line in prompt.splitlines() if line.startswith("Variety focus:"))
+            for prompt in wave_a_prompts
+        ]
+        assert len(set(variety_lines)) == 3
+
+        # Wave B received previous_titles generated in Wave A
+        assert "Avoid repeating dishes already chosen this week:" in wave_b_prompt
+        assert f"[{(start + timedelta(days=4)).isoformat()}]" in wave_b_prompt
+
+        # Meal-prep reuse preserved: Day 1 matches Day 0, Day 3 matches Day 2, Day 5 matches Day 4
+        for src_idx, reuse_idx in ((0, 1), (2, 3), (4, 5)):
+            src_titles = [it.title for it in plan.days[src_idx].items]
+            reuse_titles = [it.title for it in plan.days[reuse_idx].items]
+            assert reuse_titles == src_titles
+            assert {it.plan_item_id for it in plan.days[src_idx].items}.isdisjoint(
+                {it.plan_item_id for it in plan.days[reuse_idx].items}
+            )
+    finally:
+        await client._session.close()
+        await local_client._session.close()
+
+
+async def test_parallel_ingredient_resolution_deduplicates_repeated_items(
+    ctx: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify identical (name, brand, state) ingredients across slots resolve only once per day."""
+    profile: PersonProfile = ctx["profile"]
+    resolver: FoodResolver = ctx["resolver"]
+    orig_resolve = resolver.resolve_food_candidate
+    resolved_calls: list[tuple[str, PreparationState]] = []
+
+    async def _counting_resolve(*args: Any, **kwargs: Any) -> Any:
+        resolved_calls.append((str(kwargs.get("name", "")), kwargs.get("state", PreparationState.UNSPECIFIED)))
+        return await orig_resolve(*args, **kwargs)
+
+    monkeypatch.setattr(resolver, "resolve_food_candidate", _counting_resolve)
+
+    # _safe_day_skeletons repeats "Yogurt greco 0%" (Colazione & Spuntino) and "Olio extravergine di oliva" (Pranzo & Cena)
+    client = ScriptedLLMClient([_safe_day_skeletons().model_dump_json()])
+    try:
+        planner = MealPlannerService(
+            plan_repo=ctx["plan_repo"],
+            meal_repo=ctx["meal_repo"],
+            preference_engine=ctx["pref_engine"],
+            resolver=resolver,
+            llm_client_getter=lambda _p: client,
+        )
+        await planner.generate_meal_plan(
+            profile,
+            start_date=date(2026, 6, 1),
+            daily_targets=TargetResult(
+                target_kcal=2200.0,
+                protein_g=150.0,
+                carbs_g=240.0,
+                fat_g=68.0,
+                fiber_g=30.0,
+                mode=TargetMode.PHYSIOLOGY,
+            ),
+            options=PlanGenerationOptions(num_days=1),
+            reference_today=date(2026, 6, 1),
+        )
+        yogurt_calls = [c for c in resolved_calls if "yogurt" in c[0].lower()]
+        oil_calls = [c for c in resolved_calls if "olio" in c[0].lower()]
+        assert len(yogurt_calls) == 1
+        assert len(oil_calls) == 1
+    finally:
+        await client._session.close()
+
+
+def test_prompt_slimming_snack_rule_once_and_eaten_today_day2_omitted(
+    ctx: dict[str, Any],
+) -> None:
+    """Verify sweet snack rule appears once in system_prompt and eaten_today is omitted on Day 2+."""
+    profile: PersonProfile = ctx["profile"]
+    six_slots = [
+        MealSlotConfig(slot_id="col", name="Colazione"),
+        MealSlotConfig(slot_id="sp1", name="Spuntino"),
+        MealSlotConfig(slot_id="pr", name="Pranzo"),
+        MealSlotConfig(slot_id="mer", name="Merenda"),
+        MealSlotConfig(slot_id="cen", name="Cena"),
+        MealSlotConfig(slot_id="sp2", name="Spuntino Serale"),
+    ]
+    slot_targets = {
+        s.name: Macros(kcal=600.0 if s.name in {"Pranzo", "Cena"} else 200.0, protein_g=25.0, carbs_g=40.0, fat_g=10.0)
+        for s in six_slots
+    }
+    pref_ctx = PreferenceContext(
+        person_id=profile.person_id,
+        eaten_today_foods=["Petto di pollo"],
+        eaten_today_categories=["poultry"],
+    )
+    opts = PlanGenerationOptions(num_days=3)
+
+    sys_day1, usr_day1 = build_day_plan_prompts(
+        profile=profile,
+        ctx=pref_ctx,
+        plan_date_str="2026-06-01",
+        slots=six_slots,
+        slot_targets=slot_targets,
+        options=opts,
+        today_date_str="2026-06-01",
+        variety_cue="Day theme A: roasted mains",
+    )
+    sys_day2, usr_day2 = build_day_plan_prompts(
+        profile=profile,
+        ctx=pref_ctx,
+        plan_date_str="2026-06-02",
+        slots=six_slots,
+        slot_targets=slot_targets,
+        options=opts,
+        today_date_str="2026-06-01",
+    )
+
+    # Full snack rule emitted ONCE in system_prompt (not duplicated across 3 snack slots in user_prompt)
+    assert sys_day1.count("NEVER bresaola") == 1
+    assert "NEVER bresaola" not in usr_day1
+    assert usr_day1.count("[SWEET/LIGHT SNACK]") == 3
+    assert "Variety focus: Day theme A: roasted mains" in usr_day1
+    assert "Variety focus:" not in usr_day2
+
+    # eaten_today included on Day 1, omitted on Day 2+
+    assert "ALREADY EATEN TODAY" in sys_day1
+    assert "Primary categories already eaten earlier today" in sys_day1
+    assert "ALREADY EATEN TODAY" not in sys_day2
+    assert "Primary categories already eaten earlier today" not in sys_day2
+
+    # When no sweet snack slots exist, snack rule is omitted from system_prompt completely
+    main_only = [MealSlotConfig(slot_id="pr", name="Pranzo"), MealSlotConfig(slot_id="cen", name="Cena")]
+    sys_main_only, _ = build_day_plan_prompts(
+        profile=profile,
+        ctx=pref_ctx,
+        plan_date_str="2026-06-02",
+        slots=main_only,
+        slot_targets={s.name: Macros(kcal=700.0, protein_g=50.0, carbs_g=70.0, fat_g=20.0) for s in main_only},
+        options=opts,
+        today_date_str="2026-06-01",
+    )
+    assert "NEVER bresaola" not in sys_main_only
+
+
+async def test_compact_validation_error_anthropic_cache_control_and_gemini_schema_cache() -> None:
+    """Verify compact ValidationError retries, Anthropic ephemeral cache_control, and Gemini schema LRU cache."""
+    # 1. Compact ValidationError retry prompt omits verbose Pydantic doc URLs and caps at 8 entries
+    invalid_many = json.dumps(
+        {
+            "meals": [
+                {
+                    "meal_slot": "Cena",
+                    "title": "X",  # too short (< 2)
+                    "prep_minutes": -5,  # < 0
+                    "ingredients": [
+                        {"name": f"ing{i}", "grams": -1.0} for i in range(10)
+                    ],
+                }
+            ]
+        }
+    )
+    valid_day = _safe_day_skeletons().model_dump_json()
+    scripted = ScriptedLLMClient([invalid_many, valid_day])
+    try:
+        parsed = await scripted.generate_structured("sys", "base prompt", DayPlanProposalSchema)
+        assert len(parsed.meals) == 4
+        retry_prompt = scripted.prompts_seen[1]
+        assert "https://errors.pydantic.dev" not in retry_prompt
+        assert "meals.0.title:" in retry_prompt
+        assert "more validation errors" in retry_prompt
+    finally:
+        await scripted._session.close()
+
+    # 2. Anthropic client sends structured system block + tool cache_control={"type": "ephemeral"}
+    http_anth = FakeClientSession()
+    valid_swap = {
+        "meal": {
+            "meal_slot": "Cena",
+            "title": "Merluzzo al vapore",
+            "prep_minutes": 15,
+            "ingredients": [{"name": "Merluzzo", "grams": 180.0}],
+        }
+    }
+    http_anth.add_post(
+        "https://api.anthropic.com/v1/messages",
+        payload={"content": [{"type": "tool_use", "input": valid_swap}]},
+    )
+    anth_client = AnthropicClient(
+        LLMConfig(provider="anthropic", api_key="ak", model="claude-sonnet-4-5"),
+        http_anth.as_aiohttp_session(),
+    )
+    res_anth = await anth_client.generate_structured("chef system", "swap user", SingleMealSwapSchema)
+    assert res_anth.meal.title == "Merluzzo al vapore"
+    anth_req = http_anth.requests[0][2]["json"]
+    assert anth_req["system"] == [
+        {
+            "type": "text",
+            "text": "chef system",
+            "cache_control": {"type": "ephemeral"},
+        }
+    ]
+    assert anth_req["tools"][0]["cache_control"] == {"type": "ephemeral"}
+
+    # 3. Gemini schema sanitizer cache returns identical object across calls
+    _cached_gemini_schema.cache_clear()
+    first_schema = _cached_gemini_schema(DayPlanProposalSchema)
+    second_schema = _cached_gemini_schema(DayPlanProposalSchema)
+    assert first_schema is second_schema
+    assert first_schema == sanitize_gemini_schema(DayPlanProposalSchema.model_json_schema())
+    assert _cached_gemini_schema.cache_info().hits == 1
+
+    http_gem = FakeClientSession()
+    http_gem.add_post(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        payload={"candidates": [{"content": {"parts": [{"text": json.dumps(valid_swap)}]}}]},
+        repeat=True,
+    )
+    gem_client = GeminiClient(
+        LLMConfig(provider="gemini", api_key="gk", model="gemini-2.5-flash"),
+        http_gem.as_aiohttp_session(),
+    )
+    _cached_gemini_schema.cache_clear()
+    await gem_client.generate_structured("sys", "u1", SingleMealSwapSchema)
+    await gem_client.generate_structured("sys", "u2", SingleMealSwapSchema)
+    assert _cached_gemini_schema.cache_info().hits == 1
+    assert (
+        http_gem.requests[0][2]["json"]["generationConfig"]["responseSchema"]
+        is http_gem.requests[1][2]["json"]["generationConfig"]["responseSchema"]
+    )
+
+
+async def test_rebalancer_batch_persistence_single_meal_query_and_shared_resolve_cache(
+    ctx: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Rebalancer skips get_daily_totals, persists in batch transactions, and shares resolve_cache."""
+    profile: PersonProfile = ctx["profile"]
+    plan_repo: MealPlanRepository = ctx["plan_repo"]
+    meal_repo: MealRepository = ctx["meal_repo"]
+    resolver: FoodResolver = ctx["resolver"]
+    today = date(2026, 6, 10)
+    daily_targets = TargetResult(
+        target_kcal=2200.0,
+        protein_g=150.0,
+        carbs_g=240.0,
+        fat_g=70.0,
+        fiber_g=31.0,
+        mode=TargetMode.PHYSIOLOGY,
+    )
+
+    day_json = _safe_day_skeletons().model_dump_json()
+    client = ScriptedLLMClient([day_json, day_json, day_json])
+    try:
+        planner = MealPlannerService(
+            plan_repo=plan_repo,
+            meal_repo=meal_repo,
+            preference_engine=ctx["pref_engine"],
+            resolver=resolver,
+            llm_client_getter=lambda _p: client,
+        )
+        # Verify re-exports remain intact on meal_planner module
+        assert callable(_primary_anchor_pair)
+        assert callable(_find_sweet_slot_savory_item)
+
+        await planner.generate_meal_plan(
+            profile,
+            start_date=today,
+            daily_targets=daily_targets,
+            options=PlanGenerationOptions(num_days=3),
+            reference_today=today,
+        )
+
+        # Log Colazione so Pranzo, Spuntino, Cena remain to rescale in batch
+        await meal_repo.create_meal_log(
+            MealLog(
+                log_id="col_logged",
+                person_id=profile.person_id,
+                log_date=today,
+                meal_slot="Colazione",
+                status=MealStatus.CONFIRMED,
+                total_macros=Macros(kcal=500.0, protein_g=30.0, carbs_g=60.0, fat_g=15.0, fiber_g=6.0),
+                items=[],
+            )
+        )
+
+        # Spy on repository batch & totals methods and resolver lookups
+        totals_called = 0
+
+        async def _forbid_get_daily_totals(*_args: Any, **_kwargs: Any) -> Any:
+            nonlocal totals_called
+            totals_called += 1
+            raise AssertionError("get_daily_totals should not be called by rebalance_intraday")
+
+        batch_calls: list[int] = []
+        orig_batch = plan_repo.replace_plan_items_batch
+
+        async def _spy_batch(items: Any) -> None:
+            batch_calls.append(len(items))
+            await orig_batch(items)
+
+        save_day_calls: list[tuple[str, int]] = []
+        orig_save_day = plan_repo.save_rebalanced_day
+
+        async def _spy_save_day(plan_day_id: str, new_target: Macros, items: Any) -> None:
+            save_day_calls.append((plan_day_id, len(items)))
+            await orig_save_day(plan_day_id, new_target, items)
+
+        resolve_calls: list[str] = []
+        orig_resolve = resolver.resolve_food_candidate
+
+        async def _spy_resolve(*args: Any, **kwargs: Any) -> Any:
+            resolve_calls.append(str(kwargs.get("name", "")))
+            return await orig_resolve(*args, **kwargs)
+
+        monkeypatch.setattr(meal_repo, "get_daily_totals", _forbid_get_daily_totals)
+        monkeypatch.setattr(plan_repo, "replace_plan_items_batch", _spy_batch)
+        monkeypatch.setattr(plan_repo, "save_rebalanced_day", _spy_save_day)
+        monkeypatch.setattr(resolver, "resolve_food_candidate", _spy_resolve)
+
+        rebalancer = MealRebalancerService(
+            plan_repo=plan_repo,
+            meal_repo=meal_repo,
+            resolver=resolver,
+            planner_service=planner,
+        )
+
+        # 1. Intraday rebalance persists all remaining items in ONE batch transaction & skips get_daily_totals
+        intra = await rebalancer.rebalance_intraday(
+            profile,
+            target_date=today,
+            daily_targets=daily_targets,
+            allow_llm_swap=False,
+        )
+        assert intra.mode == "intraday_rescale"
+        assert totals_called == 0
+        assert batch_calls == [3]
+
+        # 2. Multiday rebalance uses save_rebalanced_day once per day AND shares resolve_cache across days
+        resolve_calls.clear()
+        multi = await rebalancer.rebalance_multiday(
+            profile,
+            start_date=today,
+            excess_kcal=600.0,
+            bmr_kcal=1700.0,
+            weight_kg=74.0,
+            spread_days=2,
+        )
+        assert len(multi.updated_days) == 2
+        assert len(save_day_calls) == 2
+        # Day 1 and Day 2 have identical ingredients -> shared resolve_cache resolves each unique ingredient once total
+        assert len(resolve_calls) == len(set(resolve_calls))
     finally:
         await client._session.close()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from functools import lru_cache
 from typing import Any
 
 import aiohttp
@@ -112,6 +113,12 @@ def sanitize_gemini_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return resolved_root if isinstance(resolved_root, dict) else {}
 
 
+@lru_cache(maxsize=32)
+def _cached_gemini_schema(response_model: type[BaseModel]) -> dict[str, Any]:
+    """Cache sanitized Gemini OpenAPI schema per Pydantic response model class."""
+    return sanitize_gemini_schema(response_model.model_json_schema())
+
+
 class GeminiClient(LLMClient):
     """Async client for Google Gemini generateContent API."""
 
@@ -133,7 +140,7 @@ class GeminiClient(LLMClient):
     ) -> str:
         model = self._config.model or "gemini-2.5-flash"
         url = f"{self._base_url}/v1beta/models/{model}:generateContent"
-        response_schema = sanitize_gemini_schema(response_model.model_json_schema())
+        response_schema = _cached_gemini_schema(response_model)
 
         payload: dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},

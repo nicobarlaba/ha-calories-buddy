@@ -187,6 +187,8 @@ class SingleMealSwapSchema(BaseModel):
 def _format_preference_block(
     ctx: PreferenceContext,
     user_hint: str = "",
+    *,
+    include_eaten_today: bool = True,
 ) -> str:
     hint_tokens = extract_hint_tokens(user_hint)
     hint_norm = normalize_text(user_hint)
@@ -221,32 +223,33 @@ def _format_preference_block(
         parts.append("Prioritize favorites: " + ", ".join(liked) + ".")
     if ctx.preferred_brands:
         parts.append("Preferred brands: " + ", ".join(ctx.preferred_brands[:8]) + ".")
-    filtered_eaten = [
-        f for f in ctx.eaten_today_foods if not _matches_user_hint(f)
-    ]
-    if filtered_eaten:
-        parts.append(
-            "ALREADY EATEN TODAY — DO NOT repeat these main foods or protein/carb bases "
-            "in your proposals unless explicitly requested by the user: "
-            + ", ".join(filtered_eaten[:12])
-            + "."
-        )
-    if hint_tokens and len(filtered_eaten) < len(ctx.eaten_today_foods):
-        parts.append(
-            "Note: User explicitly asked for a craving/ingredient in `User request/hint` — "
-            "ignore same-day avoidance for those requested items and honor the craving cleanly."
-        )
-    savory_cats = [
-        c
-        for c in ctx.eaten_today_categories
-        if c in {"pasta", "rice", "legumes", "poultry", "fish", "red_meat", "egg", "potatoes"}
-    ]
-    if savory_cats:
-        parts.append(
-            "Primary categories already eaten earlier today (favor different categories): "
-            + ", ".join(savory_cats)
-            + "."
-        )
+    if include_eaten_today:
+        filtered_eaten = [
+            f for f in ctx.eaten_today_foods if not _matches_user_hint(f)
+        ]
+        if filtered_eaten:
+            parts.append(
+                "ALREADY EATEN TODAY — DO NOT repeat these main foods or protein/carb bases "
+                "in your proposals unless explicitly requested by the user: "
+                + ", ".join(filtered_eaten[:12])
+                + "."
+            )
+        if hint_tokens and len(filtered_eaten) < len(ctx.eaten_today_foods):
+            parts.append(
+                "Note: User explicitly asked for a craving/ingredient in `User request/hint` — "
+                "ignore same-day avoidance for those requested items and honor the craving cleanly."
+            )
+        savory_cats = [
+            c
+            for c in ctx.eaten_today_categories
+            if c in {"pasta", "rice", "legumes", "poultry", "fish", "red_meat", "egg", "potatoes"}
+        ]
+        if savory_cats:
+            parts.append(
+                "Primary categories already eaten earlier today (favor different categories): "
+                + ", ".join(savory_cats)
+                + "."
+            )
     if ctx.top_frequent_foods:
         parts.append(
             "Occasionally enjoyed staples (optional inspiration only — prioritize variety "
@@ -406,11 +409,14 @@ def build_day_plan_prompts(
     previous_titles: list[str] | None = None,
     vault_catalog_hint: str = "",
     workout_context: str = "",
+    today_date_str: str | None = None,
+    variety_cue: str = "",
 ) -> tuple[str, str]:
     """Build prompts to generate one complete day's meals respecting per-slot budgets."""
     wants_savory_snacks = is_savory_hint(options.notes)
     slot_lines: list[str] = []
     has_large_slot = False
+    has_sweet_snack = False
     for s in slots:
         max_min = options.max_cook_overrides.get(s.name, s.max_cook_minutes)
         grp = effective_slot_group(s, slots)
@@ -419,11 +425,8 @@ def build_day_plan_prompts(
         if grp == "breakfast" and not wants_savory_snacks:
             style_tag = " [SWEET/LIGHT BREAKFAST: yogurt/oats/fruit/rusks/ricotta/nuts; NO meat/deli/fish/savory veggies]"
         elif is_sweet:
-            style_tag = (
-                " [SWEET/LIGHT SNACK (2-5 min): Greek yogurt, fruit/berries/banana, "
-                "fette biscottate, oats, nut butter/nuts, ricotta, dark chocolate, honey; "
-                "NEVER bresaola, prosciutto, chicken, beef, fish, legumes, pasta, rice, or savory veggies]"
-            )
+            has_sweet_snack = True
+            style_tag = " [SWEET/LIGHT SNACK]"
         elif not is_sweet_default_slot_group(grp) and t is not None and t.kcal >= 550.0:
             has_large_slot = True
             style_tag = " [COMPLETE MULTI-COURSE MAIN MEAL: tag ingredient `course`]"
@@ -438,6 +441,13 @@ def build_day_plan_prompts(
         else:
             slot_lines.append(f"- {s.name} (max {max_min} min){style_tag}")
 
+    sweet_snack_line = (
+        "For [SWEET/LIGHT SNACK] slots (2-5 min): use Greek yogurt, fruit/berries/banana, "
+        "fette biscottate, oats, nut butter/nuts, ricotta, dark chocolate, or honey; "
+        "NEVER bresaola, prosciutto, chicken, beef, fish, legumes, pasta, rice, or savory veggies.\n"
+        if has_sweet_snack
+        else ""
+    )
     multi_course_line = (
         "For large main meals (>= 550 kcal), compose complete balanced courses (e.g. main + vegetable side "
         "+ bread/starch + optional fruit) and tag each ingredient's `course` ('Secondo', 'Contorno', "
@@ -450,6 +460,7 @@ def build_day_plan_prompts(
         if vault_catalog_hint
         else ""
     )
+    include_eaten_today = today_date_str is None or plan_date_str == today_date_str
     system_prompt = (
         "You are a precision personal dietitian & chef planning one full day of practical meals.\n"
         f"Output language for titles, steps, and `course` labels: {profile.language}.\n"
@@ -460,14 +471,20 @@ def build_day_plan_prompts(
         "with `preparation_state='raw'` (never cooked weights under a raw food name).\n"
         "Lunch and Dinner on the SAME day MUST use completely different primary protein sources AND distinct carb bases.\n"
         "Set realistic `prep_minutes` (2-5 for cold snacks, 5-10 for breakfast, 15-30 for cooked meals) and always provide 2-4 concise `steps`.\n"
+        f"{sweet_snack_line}"
         f"{multi_course_line}"
         "NEVER include any forbidden allergen, intolerance, or non-compliant food.\n"
-        f"{_format_preference_block(ctx)}"
+        f"{_format_preference_block(ctx, include_eaten_today=include_eaten_today)}"
         f"{vault_section}"
     )
     avoid_line = (
         f"\nAvoid repeating dishes already chosen this week: {', '.join(previous_titles[-12:])}."
         if previous_titles
+        else ""
+    )
+    variety_line = (
+        f"\nVariety focus: {variety_cue.strip()}"
+        if variety_cue.strip()
         else ""
     )
     notes_line = f"\nAdditional notes: {options.notes.strip()}" if options.notes.strip() else ""
@@ -486,6 +503,7 @@ def build_day_plan_prompts(
         + "\n".join(slot_lines)
         + prep_line
         + avoid_line
+        + variety_line
         + notes_line
         + workout_line
     )
