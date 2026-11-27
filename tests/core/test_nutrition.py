@@ -2,21 +2,37 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
 import aiohttp
 import pytest
+from pydantic import BaseModel
 
+from custom_components.ha_calories_buddy.core.llm.base import LLMClient
+from custom_components.ha_calories_buddy.core.llm.prompts.meal_parse import (
+    ParsedMealItemSchema,
+    ParsedMealResponseSchema,
+)
+from custom_components.ha_calories_buddy.core.llm.prompts.recipe_parse import (
+    ParsedRecipeIngredientSchema,
+    ParsedRecipeSchema,
+)
 from custom_components.ha_calories_buddy.core.models import (
     ConfidenceLevel,
     FoodItem,
     FoodSource,
     LabelStandard,
+    LLMConfig,
     Macros,
+    MealSlotConfig,
     PersonFoodOverride,
     PersonProfile,
     PreparationState,
+    RecipeIngredientInput,
     WarningCode,
 )
 from custom_components.ha_calories_buddy.core.nutrition.atwater import check_atwater
@@ -24,11 +40,19 @@ from custom_components.ha_calories_buddy.core.nutrition.calculator import (
     compute_macros_for_grams,
     sum_macros,
 )
+from custom_components.ha_calories_buddy.core.nutrition.providers import (
+    open_food_facts as off_mod,
+)
+from custom_components.ha_calories_buddy.core.nutrition.providers import usda as usda_mod
 from custom_components.ha_calories_buddy.core.nutrition.providers.open_food_facts import (
     OpenFoodFactsProvider,
 )
 from custom_components.ha_calories_buddy.core.nutrition.providers.usda import USDAProvider
-from custom_components.ha_calories_buddy.core.nutrition.resolver import FoodResolver
+from custom_components.ha_calories_buddy.core.nutrition.recipes import RecipeService
+from custom_components.ha_calories_buddy.core.nutrition.resolver import (
+    FoodCandidateRequest,
+    FoodResolver,
+)
 from custom_components.ha_calories_buddy.core.nutrition.units import (
     convert_to_grams,
     normalize_unit,
@@ -37,9 +61,14 @@ from custom_components.ha_calories_buddy.core.nutrition.yield_factors import (
     convert_to_reference_grams,
     resolve_preparation_state,
 )
+from custom_components.ha_calories_buddy.core.planner.meal_parser import (
+    MealLoggingService,
+)
 from custom_components.ha_calories_buddy.core.storage.database import Database
 from custom_components.ha_calories_buddy.core.storage.food_repo import FoodRepository
+from custom_components.ha_calories_buddy.core.storage.meal_repo import MealRepository
 from custom_components.ha_calories_buddy.core.storage.profile_repo import ProfileRepository
+from custom_components.ha_calories_buddy.core.storage.recipe_repo import RecipeRepository
 from custom_components.ha_calories_buddy.core.storage.seeder import (
     normalize_text,
     seed_database_if_empty,
@@ -346,3 +375,791 @@ async def test_barcode_atwater_usda_and_llm_fallback(seeded_db: Database) -> Non
         exc=aiohttp.ClientError("offline"),
     )
     assert await off.lookup_barcode("9999999999999") is None
+
+
+class _CountingSpyProvider:
+    """Minimal FoodProvider test double counting search invocations directly."""
+
+    def __init__(self, results: list[FoodItem] | None = None, enabled: bool = True) -> None:
+        self._results = list(results or [])
+        self.enabled = enabled
+        self.search_calls: list[tuple[str, str | None, str, int]] = []
+
+    async def lookup_barcode(self, ean: str) -> FoodItem | None:
+        _ = ean
+        return None
+
+    async def search(
+        self,
+        query: str,
+        brand: str | None = None,
+        language: str = "en",
+        limit: int = 5,
+    ) -> list[FoodItem]:
+        self.search_calls.append((query, brand, language, limit))
+        return list(self._results[:limit])
+
+
+class _ScriptedLLMClient(LLMClient):
+    """In-memory LLMClient double backed by FakeClientSession."""
+
+    def __init__(self, responses: list[str]) -> None:
+        super().__init__(
+            LLMConfig(provider="ollama", model="test", max_retries=0),
+            FakeClientSession().as_aiohttp_session(),
+        )
+        self._responses = list(responses)
+
+    async def _raw_structured_completion(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        response_model: type[BaseModel],
+    ) -> str:
+        _ = (system_prompt, user_prompt, response_model)
+        return self._responses.pop(0) if self._responses else "{}"
+
+    async def health_check(self) -> bool:
+        return True
+
+
+def _sample_off_product(code: str, name: str, brand: str = "TestBrand") -> dict[str, Any]:
+    return {
+        "code": code,
+        "product_name": name,
+        "brands": brand,
+        "nutriments": {
+            "energy-kcal_100g": 210,
+            "proteins_100g": 12.0,
+            "carbohydrates_100g": 25.0,
+            "fat_100g": 6.0,
+        },
+    }
+
+
+def _sample_usda_entry(fdc_id: int, description: str, gtin: str | None = None) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "fdcId": fdc_id,
+        "description": description,
+        "foodNutrients": [
+            {"nutrientId": 1008, "value": 180},
+            {"nutrientId": 1003, "value": 20.0},
+            {"nutrientId": 1005, "value": 10.0},
+            {"nutrientId": 1004, "value": 6.0},
+        ],
+    }
+    if gtin is not None:
+        entry["gtinUpc"] = gtin
+    return entry
+
+
+async def test_branded_miss_calls_off_only_once(seeded_db: Database) -> None:
+    """Verify a branded FoodResolver miss queries OFF once and still falls through to USDA."""
+    food_repo = FoodRepository(seeded_db)
+    off_spy = _CountingSpyProvider(results=[])
+    usda_hit = FoodItem(
+        food_id="usda_branded_fallback_1",
+        name="Hyper Rare Protein Crisp",
+        normalized_name="hyper rare protein crisp",
+        brand="GhostBrand",
+        category="snack",
+        preparation_state=PreparationState.READY_TO_EAT,
+        macros_per_100g=Macros(kcal=320.0, protein_g=24.0, carbs_g=30.0, fat_g=10.0),
+        label_standard=LabelStandard.US,
+        source=FoodSource.USDA,
+    )
+    usda_spy = _CountingSpyProvider(results=[usda_hit])
+    resolver = FoodResolver(food_repo, off_provider=off_spy, usda_provider=usda_spy)
+
+    resolved = await resolver.resolve_item(
+        person_id="p_nico",
+        name="Hyper Rare Protein Crisp",
+        brand="GhostBrand",
+        quantity=50.0,
+        unit="g",
+        language="en",
+    )
+
+    assert len(off_spy.search_calls) == 1
+    assert len(usda_spy.search_calls) == 1
+    assert resolved.food_id == "usda_branded_fallback_1"
+    assert resolved.food_source == FoodSource.USDA
+
+    # Complete miss across both providers still queries OFF only once
+    off_miss = _CountingSpyProvider(results=[])
+    usda_miss = _CountingSpyProvider(results=[])
+    resolver_miss = FoodResolver(food_repo, off_provider=off_miss, usda_provider=usda_miss)
+    missed = await resolver_miss.resolve_item(
+        person_id="p_nico",
+        name="Completely Unknown Quantum Wafer",
+        brand="NoSuchBrand",
+        quantity=100.0,
+        unit="g",
+    )
+    assert len(off_miss.search_calls) == 1
+    assert len(usda_miss.search_calls) == 1
+    assert missed.food_id is None
+
+
+async def test_off_and_usda_ttl_negative_cache_and_rate_limiter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify OFF & USDA positive/negative TTL caches, shallow copies, LRU cap, and OFF rate limit."""
+    clock = [1000.0]
+    monkeypatch.setattr(off_mod.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(usda_mod.time, "monotonic", lambda: clock[0])
+
+    # 1. OpenFoodFactsProvider positive + negative cache (search & barcode) + shallow copy + TTL
+    http_off = FakeClientSession()
+    http_off.add_get(
+        off_mod.OFF_SEARCH_URL,
+        payload={"products": [_sample_off_product("8000001", "Oat Cookie")]},
+    )
+    http_off.add_get(
+        off_mod.OFF_SEARCH_URL,
+        payload={"products": []},
+    )
+    http_off.add_get(
+        off_mod.OFF_PRODUCT_URL.format(ean="8000001"),
+        payload={"status": 1, "product": _sample_off_product("8000001", "Oat Cookie")},
+    )
+    http_off.add_get(
+        off_mod.OFF_PRODUCT_URL.format(ean="8000002"),
+        payload={"status": 0},
+    )
+
+    off = OpenFoodFactsProvider(
+        http_off.as_aiohttp_session(),
+        rate_limit_rpm=None,
+        backoff_base_s=0.0,
+    )
+
+    first_hits = await off.search("oat cookie", limit=3)
+    assert len(first_hits) == 1
+    assert len(http_off.requests) == 1
+    # Mutating caller's returned list must not corrupt cached entry
+    first_hits.clear()
+    second_hits = await off.search("  Oat   Cookie ", limit=3)
+    assert len(second_hits) == 1
+    assert second_hits[0].food_id == "off_8000001"
+    assert len(http_off.requests) == 1
+
+    # Negative search cache prevents 2nd HTTP call
+    assert await off.search("nonexistent_item_xyz", limit=3) == []
+    assert len(http_off.requests) == 2
+    assert await off.search("nonexistent_item_xyz", limit=3) == []
+    assert len(http_off.requests) == 2
+
+    # Barcode positive + negative cache
+    bar_hit = await off.lookup_barcode("8000001")
+    assert bar_hit is not None and bar_hit.food_id == "off_8000001"
+    assert len(http_off.requests) == 3
+    bar_hit_2 = await off.lookup_barcode("800-0001")
+    assert bar_hit_2 is not None and bar_hit_2.food_id == "off_8000001"
+    assert len(http_off.requests) == 3
+
+    assert await off.lookup_barcode("8000002") is None
+    assert len(http_off.requests) == 4
+    assert await off.lookup_barcode("8000002") is None
+    assert len(http_off.requests) == 4
+
+    # Advance past negative TTL (300s) but below positive TTL (900s)
+    clock[0] += 305.0
+    http_off.add_get(
+        off_mod.OFF_SEARCH_URL,
+        payload={"products": [_sample_off_product("8000009", "Now Found")]},
+    )
+    assert len(await off.search("oat cookie", limit=3)) == 1
+    assert len(http_off.requests) == 4  # positive cache still valid
+    refreshed = await off.search("nonexistent_item_xyz", limit=3)
+    assert len(refreshed) == 1
+    assert len(http_off.requests) == 5  # negative cache expired
+
+    # Advance past positive TTL (900s total from initial insert)
+    clock[0] += 600.0
+    http_off.add_get(
+        off_mod.OFF_SEARCH_URL,
+        payload={"products": [_sample_off_product("8000001", "Oat Cookie Refreshed")]},
+    )
+    refreshed_pos = await off.search("oat cookie", limit=3)
+    assert refreshed_pos[0].name == "Oat Cookie Refreshed"
+    assert len(http_off.requests) == 6
+
+    # Bounded LRU eviction (max_entries=2)
+    http_lru = FakeClientSession()
+    http_lru.add_get(off_mod.OFF_SEARCH_URL, payload={"products": []}, repeat=True)
+    off_lru = OpenFoodFactsProvider(
+        http_lru.as_aiohttp_session(),
+        rate_limit_rpm=None,
+        backoff_base_s=0.0,
+        cache_max_entries=2,
+    )
+    await off_lru.search("q1")
+    await off_lru.search("q2")
+    await off_lru.search("q3")
+    assert len(http_lru.requests) == 3
+    await off_lru.search("q2")  # still cached
+    assert len(http_lru.requests) == 3
+    await off_lru.search("q1")  # evicted -> triggers HTTP
+    assert len(http_lru.requests) == 4
+
+    # Token-bucket rate limiter on OFF search() (cache hits skip token consumption)
+    sleep_calls: list[float] = []
+
+    async def _fake_sleep(delay: float) -> None:
+        sleep_calls.append(delay)
+
+    monkeypatch.setattr(off_mod.asyncio, "sleep", _fake_sleep)
+    http_rl = FakeClientSession()
+    http_rl.add_get(off_mod.OFF_SEARCH_URL, payload={"products": []}, repeat=True)
+    off_rl = OpenFoodFactsProvider(
+        http_rl.as_aiohttp_session(),
+        rate_limit_rpm=2.0,
+        backoff_base_s=0.0,
+    )
+    await off_rl.search("rl_one")
+    await off_rl.search("rl_two")
+    assert sleep_calls == []
+    # Cache hit does not consume a rate-limit token
+    await off_rl.search("rl_one")
+    assert sleep_calls == []
+    # 3rd unique request exceeds 2 rpm bucket -> waits 30.0s
+    await off_rl.search("rl_three")
+    assert sleep_calls == [pytest.approx(30.0)]
+
+    # 2. USDAProvider positive + negative cache (search & barcode) + shallow copy
+    http_usda = FakeClientSession()
+    http_usda.add_get(
+        usda_mod.USDA_SEARCH_URL,
+        payload={"foods": [_sample_usda_entry(101, "Roasted Almonds", gtin="012345678905")]},
+    )
+    http_usda.add_get(usda_mod.USDA_SEARCH_URL, payload={"foods": []})
+    http_usda.add_get(usda_mod.USDA_SEARCH_URL, payload={"foods": []})
+
+    usda = USDAProvider(
+        http_usda.as_aiohttp_session(),
+        api_key="demo_key",
+        backoff_base_s=0.0,
+    )
+    u_first = await usda.search("roasted almonds", limit=3)
+    assert len(u_first) == 1
+    assert len(http_usda.requests) == 1
+    u_first.clear()
+    u_second = await usda.search("Roasted  Almonds", limit=3)
+    assert len(u_second) == 1
+    assert u_second[0].food_id == "usda_101"
+    assert len(http_usda.requests) == 1
+
+    # Negative search cache
+    assert await usda.search("totally_missing_usda_food", limit=3) == []
+    assert len(http_usda.requests) == 2
+    assert await usda.search("totally_missing_usda_food", limit=3) == []
+    assert len(http_usda.requests) == 2
+
+    # Negative barcode cache
+    assert await usda.lookup_barcode("0000000000000") is None
+    assert len(http_usda.requests) == 3
+    assert await usda.lookup_barcode("0000000000000") is None
+    assert len(http_usda.requests) == 3
+
+
+async def test_off_and_usda_transient_429_and_503_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify OFF & USDA retry once with short backoff on HTTP 429/500/502/503."""
+    sleep_calls: list[float] = []
+
+    async def _fake_sleep(delay: float) -> None:
+        sleep_calls.append(delay)
+
+    monkeypatch.setattr(off_mod.asyncio, "sleep", _fake_sleep)
+    monkeypatch.setattr(usda_mod.asyncio, "sleep", _fake_sleep)
+
+    # OFF search: 429 -> 200 succeeds on 2nd attempt
+    http_off = FakeClientSession()
+    http_off.add_get(off_mod.OFF_SEARCH_URL, status=429, body_text="rate limited")
+    http_off.add_get(
+        off_mod.OFF_SEARCH_URL,
+        payload={"products": [_sample_off_product("8001111", "Retry Pasta")]},
+    )
+    # OFF barcode: 503 -> 200 succeeds on 2nd attempt
+    http_off.add_get(
+        off_mod.OFF_PRODUCT_URL.format(ean="8002222"),
+        status=503,
+        body_text="unavailable",
+    )
+    http_off.add_get(
+        off_mod.OFF_PRODUCT_URL.format(ean="8002222"),
+        payload={"status": 1, "product": _sample_off_product("8002222", "Retry Yogurt")},
+    )
+    # OFF exhausted 503 -> 503 returns [] without negative-caching the transient failure
+    http_off.add_get(off_mod.OFF_SEARCH_URL, status=503, body_text="down")
+    http_off.add_get(off_mod.OFF_SEARCH_URL, status=503, body_text="still down")
+    http_off.add_get(
+        off_mod.OFF_SEARCH_URL,
+        payload={"products": [_sample_off_product("8003333", "Recovered Bread")]},
+    )
+
+    off = OpenFoodFactsProvider(
+        http_off.as_aiohttp_session(),
+        rate_limit_rpm=None,
+        backoff_base_s=0.25,
+    )
+    res_search = await off.search("retry pasta")
+    assert len(res_search) == 1 and res_search[0].food_id == "off_8001111"
+
+    res_bar = await off.lookup_barcode("8002222")
+    assert res_bar is not None and res_bar.food_id == "off_8002222"
+
+    assert await off.search("recovered bread") == []
+    # Subsequent call recovers because transient 503 failure was not negative-cached
+    recovered = await off.search("recovered bread")
+    assert len(recovered) == 1 and recovered[0].food_id == "off_8003333"
+    assert sleep_calls == [0.25, 0.25, 0.25]
+
+    # USDA search: 429 -> 200 and 503 -> 200
+    sleep_calls.clear()
+    http_usda = FakeClientSession()
+    http_usda.add_get(usda_mod.USDA_SEARCH_URL, status=429, body_text="too many")
+    http_usda.add_get(
+        usda_mod.USDA_SEARCH_URL,
+        payload={"foods": [_sample_usda_entry(501, "Turkey Breast Raw")]},
+    )
+    http_usda.add_get(usda_mod.USDA_SEARCH_URL, status=503, body_text="busy")
+    http_usda.add_get(
+        usda_mod.USDA_SEARCH_URL,
+        payload={"foods": [_sample_usda_entry(502, "Elk Steak Raw")]},
+    )
+
+    usda = USDAProvider(
+        http_usda.as_aiohttp_session(),
+        api_key="demo_key",
+        backoff_base_s=0.15,
+    )
+    u1 = await usda.search("turkey breast")
+    assert len(u1) == 1 and u1[0].food_id == "usda_501"
+    u2 = await usda.search("elk steak")
+    assert len(u2) == 1 and u2[0].food_id == "usda_502"
+    assert len(http_usda.requests) == 4
+    assert sleep_calls == [0.15, 0.15]
+
+
+async def test_search_foods_paginated_parallel_providers_and_batch_barcode_collision(
+    seeded_db: Database,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify parallel OFF+USDA search, single batch upsert/hydrate, and barcode collision safety."""
+    food_repo = FoodRepository(seeded_db)
+
+    # Pre-seed a local food with a barcode that won't match query "unicorn crunch"
+    await food_repo.upsert_global_food(
+        FoodItem(
+            food_id="existing_bar_owner",
+            name="Preexisting Secret Bar",
+            normalized_name="preexisting secret bar",
+            barcode_ean="8009998887776",
+            category="snack",
+            preparation_state=PreparationState.READY_TO_EAT,
+            macros_per_100g=Macros(kcal=400.0, protein_g=15.0, carbs_g=45.0, fat_g=16.0),
+            source=FoodSource.MANUAL,
+            verified=True,
+        )
+    )
+
+    in_flight = 0
+    max_in_flight = 0
+    both_started = asyncio.Event()
+
+    class _ParallelProvider:
+        def __init__(self, items: list[FoodItem]) -> None:
+            self._items = items
+            self.enabled = True
+
+        async def lookup_barcode(self, ean: str) -> FoodItem | None:
+            _ = ean
+            return None
+
+        async def search(
+            self,
+            query: str,
+            brand: str | None = None,
+            language: str = "en",
+            limit: int = 5,
+        ) -> list[FoodItem]:
+            nonlocal in_flight, max_in_flight
+            _ = (query, brand, language, limit)
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            if in_flight >= 2:
+                both_started.set()
+            try:
+                await asyncio.wait_for(both_started.wait(), timeout=1.0)
+            finally:
+                in_flight -= 1
+            return list(self._items)
+
+    off_items = [
+        FoodItem(
+            food_id="off_8009998887776",
+            name="Unicorn Crunch Colliding Bar",
+            normalized_name="unicorn crunch colliding bar",
+            barcode_ean="8009998887776",
+            category="snack",
+            preparation_state=PreparationState.READY_TO_EAT,
+            macros_per_100g=Macros(kcal=390.0, protein_g=16.0, carbs_g=42.0, fat_g=15.0),
+            source=FoodSource.OPEN_FOOD_FACTS,
+        ),
+        FoodItem(
+            food_id="off_new_cluster",
+            name="Unicorn Crunch Clusters",
+            normalized_name="unicorn crunch clusters",
+            barcode_ean="8009998887777",
+            category="snack",
+            preparation_state=PreparationState.READY_TO_EAT,
+            macros_per_100g=Macros(kcal=370.0, protein_g=10.0, carbs_g=60.0, fat_g=9.0),
+            source=FoodSource.OPEN_FOOD_FACTS,
+        ),
+    ]
+    usda_items = [
+        # Duplicate barcode vs OFF's 2nd item -> deduped before upsert
+        FoodItem(
+            food_id="usda_dup_bc",
+            name="Unicorn Crunch Clusters Duplicate",
+            normalized_name="unicorn crunch clusters duplicate",
+            barcode_ean="8009998887777",
+            category="snack",
+            preparation_state=PreparationState.READY_TO_EAT,
+            macros_per_100g=Macros(kcal=370.0, protein_g=10.0, carbs_g=60.0, fat_g=9.0),
+            source=FoodSource.USDA,
+        ),
+        FoodItem(
+            food_id="usda_new_puffs",
+            name="Unicorn Crunch Puffs",
+            normalized_name="unicorn crunch puffs",
+            category="snack",
+            preparation_state=PreparationState.READY_TO_EAT,
+            macros_per_100g=Macros(kcal=350.0, protein_g=12.0, carbs_g=58.0, fat_g=7.0),
+            source=FoodSource.USDA,
+        ),
+    ]
+
+    batch_upsert_calls = 0
+    batch_hydrate_calls = 0
+    orig_upsert = food_repo.upsert_global_foods_batch
+    orig_hydrate = food_repo.get_effective_foods_by_ids
+
+    async def _spied_upsert(
+        foods: Any, *, replace_portions: bool = False
+    ) -> list[FoodItem]:
+        nonlocal batch_upsert_calls
+        batch_upsert_calls += 1
+        return await orig_upsert(foods, replace_portions=replace_portions)
+
+    async def _spied_hydrate(
+        food_ids: Any, person_id: str | None = None
+    ) -> dict[str, Any]:
+        nonlocal batch_hydrate_calls
+        batch_hydrate_calls += 1
+        return await orig_hydrate(food_ids, person_id=person_id)
+
+    food_repo.upsert_global_foods_batch = _spied_upsert  # type: ignore[method-assign]
+    food_repo.get_effective_foods_by_ids = _spied_hydrate  # type: ignore[method-assign]
+
+    resolver = FoodResolver(
+        food_repo,
+        off_provider=_ParallelProvider(off_items),
+        usda_provider=_ParallelProvider(usda_items),
+    )
+
+    hits, total = await resolver.search_foods_paginated(
+        "unicorn crunch", person_id="p_nico", include_external=True, limit=10
+    )
+
+    assert max_in_flight == 2
+    assert batch_upsert_calls == 1
+    assert batch_hydrate_calls == 1
+    assert total == 3
+    assert [h.food_id for h in hits] == [
+        "existing_bar_owner",
+        "off_new_cluster",
+        "usda_new_puffs",
+    ]
+
+    # Unexpected exception from one provider is logged while healthy provider still succeeds
+    class _ExplodingProvider:
+        enabled = True
+
+        async def lookup_barcode(self, ean: str) -> FoodItem | None:
+            _ = ean
+            return None
+
+        async def search(
+            self,
+            query: str,
+            brand: str | None = None,
+            language: str = "en",
+            limit: int = 5,
+        ) -> list[FoodItem]:
+            _ = (query, brand, language, limit)
+            raise RuntimeError("provider boom")
+
+    healthy_item = FoodItem(
+        food_id="usda_survivor_1",
+        name="Xylophone Nebular Wafers",
+        normalized_name="xylophone nebular wafers",
+        category="grains",
+        preparation_state=PreparationState.READY_TO_EAT,
+        macros_per_100g=Macros(kcal=360.0, protein_g=14.0, carbs_g=64.0, fat_g=6.0),
+        source=FoodSource.USDA,
+    )
+    res_partial = FoodResolver(
+        food_repo,
+        off_provider=_ExplodingProvider(),
+        usda_provider=_CountingSpyProvider([healthy_item]),
+    )
+    with caplog.at_level(logging.WARNING):
+        partial_hits, partial_total = await res_partial.search_foods_paginated(
+            "xylophone nebular wafers", person_id="p_nico", include_external=True, limit=10
+        )
+    assert partial_total == 1
+    assert [h.food_id for h in partial_hits] == ["usda_survivor_1"]
+    assert any(rec.message == "external_food_search_failed" for rec in caplog.records)
+
+
+async def test_parallel_ingredient_resolution_recipes_and_meal_parser(
+    seeded_db: Database,
+) -> None:
+    """Verify concurrent deduplicated resolution in RecipeService and ordered concurrency in MealLoggingService."""
+    food_repo = FoodRepository(seeded_db)
+    recipe_repo = RecipeRepository(seeded_db)
+    meal_repo = MealRepository(seeded_db)
+    profile_repo = ProfileRepository(seeded_db)
+
+    profile = PersonProfile(
+        person_id="p_nico",
+        config_entry_id="e_nico",
+        display_name="Nico",
+        language="it",
+        meal_slots=[
+            MealSlotConfig(slot_id="lunch", name="Pranzo", approx_time="13:00"),
+            MealSlotConfig(slot_id="dinner", name="Cena", approx_time="20:00"),
+        ],
+    )
+    await profile_repo.upsert_person(profile)
+
+    resolver = FoodResolver(food_repo)
+
+    # 1. Direct resolve_candidates_batch + RecipeService.save_recipe dedup, concurrency & order
+    orig_resolve_candidate = resolver.resolve_food_candidate
+    candidate_calls: list[tuple[str | None, str, PreparationState]] = []
+    cand_in_flight = 0
+    cand_max_in_flight = 0
+
+    async def _spied_resolve_candidate(**kwargs: Any) -> Any:
+        nonlocal cand_in_flight, cand_max_in_flight
+        candidate_calls.append(
+            (kwargs.get("food_id"), str(kwargs.get("name", "")), kwargs["state"])
+        )
+        cand_in_flight += 1
+        cand_max_in_flight = max(cand_max_in_flight, cand_in_flight)
+        try:
+            await asyncio.sleep(0.02)
+            return await orig_resolve_candidate(**kwargs)
+        finally:
+            cand_in_flight -= 1
+
+    resolver.resolve_food_candidate = _spied_resolve_candidate  # type: ignore[method-assign]
+
+    batch_out = await resolver.resolve_candidates_batch(
+        person_id=profile.person_id,
+        requests=[
+            FoodCandidateRequest(name="Olio di oliva", state=PreparationState.READY_TO_EAT),
+            FoodCandidateRequest(name="Riso basmati", state=PreparationState.RAW),
+            FoodCandidateRequest(name="  olio di oliva ", state=PreparationState.READY_TO_EAT),
+            FoodCandidateRequest(name="Banana", state=PreparationState.READY_TO_EAT),
+            FoodCandidateRequest(name="Uova intere", state=PreparationState.RAW),
+            FoodCandidateRequest(name="Fiocchi d'avena", state=PreparationState.RAW),
+        ],
+        language="it",
+    )
+    assert len(batch_out) == 6
+    assert all(f is not None for f in batch_out)
+    assert batch_out[0] is not None and batch_out[2] is not None
+    assert batch_out[0].food_id == batch_out[2].food_id
+    # 6 requests with 1 duplicate -> exactly 5 unique lookups, bounded by Semaphore(4)
+    assert len(candidate_calls) == 5
+    assert 2 <= cand_max_in_flight <= 4
+
+    # RecipeService.save_recipe with repeated ingredient preserves order and deduplicates
+    candidate_calls.clear()
+    cand_max_in_flight = 0
+    recipe_service = RecipeService(
+        recipe_repo=recipe_repo,
+        food_repo=food_repo,
+        resolver=resolver,
+    )
+    saved_recipe = await recipe_service.save_recipe(
+        profile,
+        name="Bowl bilanciata",
+        servings=2,
+        ingredients=[
+            RecipeIngredientInput(
+                food_id="seed_olive_oil",
+                name="Olio extravergine di oliva",
+                quantity=10,
+                unit="g",
+                state=PreparationState.READY_TO_EAT,
+            ),
+            RecipeIngredientInput(
+                name="Riso basmati",
+                quantity=80,
+                unit="g",
+                state=PreparationState.RAW,
+            ),
+            RecipeIngredientInput(
+                food_id="seed_olive_oil",
+                name="  olio extravergine di oliva ",
+                quantity=15,
+                unit="g",
+                state=PreparationState.READY_TO_EAT,
+            ),
+            RecipeIngredientInput(
+                name="Banana",
+                quantity=120,
+                unit="g",
+                state=PreparationState.READY_TO_EAT,
+            ),
+            RecipeIngredientInput(
+                name="Uova intere",
+                quantity=2,
+                unit="piece",
+                state=PreparationState.RAW,
+            ),
+        ],
+    )
+    assert len(candidate_calls) == 4
+    assert 2 <= cand_max_in_flight <= 4
+    assert [i.sort_order for i in saved_recipe.ingredients] == [0, 1, 2, 3, 4]
+    assert [i.input_quantity for i in saved_recipe.ingredients] == [10.0, 80.0, 15.0, 120.0, 2.0]
+    assert saved_recipe.ingredients[0].food_id == "seed_olive_oil"
+    assert saved_recipe.ingredients[2].food_id == "seed_olive_oil"
+
+    # Missing ingredient still raises exact ValueError for the first missing item in order
+    with pytest.raises(ValueError, match="Ingredient not found in Food Vault: First Missing Spice"):
+        await recipe_service.save_recipe(
+            profile,
+            name="Bad Recipe",
+            servings=1,
+            ingredients=[
+                RecipeIngredientInput(name="Banana", quantity=100, unit="g"),
+                RecipeIngredientInput(name="First Missing Spice", quantity=5, unit="g"),
+                RecipeIngredientInput(name="Second Missing Spice", quantity=5, unit="g"),
+            ],
+        )
+
+    # RecipeService.parse_recipe_from_text deduplicates and preserves ingredient order
+    candidate_calls.clear()
+    cand_max_in_flight = 0
+    parsed_recipe_json = ParsedRecipeSchema(
+        name="Porridge banana bis",
+        category="snack",
+        servings=2,
+        serving_unit="serving",
+        ingredients=[
+            ParsedRecipeIngredientSchema(
+                name="Fiocchi d'avena", quantity=60, unit="g", preparation_state=PreparationState.RAW
+            ),
+            ParsedRecipeIngredientSchema(
+                name="Banana", quantity=100, unit="g", preparation_state=PreparationState.READY_TO_EAT
+            ),
+            ParsedRecipeIngredientSchema(
+                name="banana", quantity=50, unit="g", preparation_state=PreparationState.READY_TO_EAT
+            ),
+            ParsedRecipeIngredientSchema(
+                name="Uova intere", quantity=1, unit="piece", preparation_state=PreparationState.RAW
+            ),
+        ],
+    ).model_dump_json()
+    ai_recipe_service = RecipeService(
+        recipe_repo=recipe_repo,
+        food_repo=food_repo,
+        resolver=resolver,
+        llm_client_getter=lambda _p: _ScriptedLLMClient([parsed_recipe_json]),
+    )
+    draft = await ai_recipe_service.parse_recipe_from_text(profile, "60g avena 100g banana 50g banana 1 uovo")
+    assert len(candidate_calls) == 3
+    assert 2 <= cand_max_in_flight <= 4
+    assert [ing["quantity"] for ing in draft["ingredients"]] == [60.0, 100.0, 50.0, 1.0]
+    assert draft["ingredients"][1]["food_id"] == draft["ingredients"][2]["food_id"]
+
+    # 2. MealLoggingService.log_from_text resolves items concurrently and strictly preserves order
+    meal_resolver = FoodResolver(food_repo)
+    orig_resolve_item = meal_resolver.resolve_item
+    item_delays = {
+        "riso basmati": 0.05,
+        "olio di oliva": 0.04,
+        "lenticchie cotte": 0.03,
+        "banana": 0.02,
+        "uova intere": 0.01,
+    }
+    item_in_flight = 0
+    item_max_in_flight = 0
+
+    async def _spied_resolve_item(**kwargs: Any) -> Any:
+        nonlocal item_in_flight, item_max_in_flight
+        item_in_flight += 1
+        item_max_in_flight = max(item_max_in_flight, item_in_flight)
+        try:
+            await asyncio.sleep(item_delays.get(str(kwargs.get("name", "")).lower(), 0.01))
+            return await orig_resolve_item(**kwargs)
+        finally:
+            item_in_flight -= 1
+
+    meal_resolver.resolve_item = _spied_resolve_item  # type: ignore[method-assign]
+
+    parsed_meal_json = ParsedMealResponseSchema(
+        meal_slot="Pranzo",
+        items=[
+            ParsedMealItemSchema(
+                name="riso basmati", quantity=80, unit="g", preparation_state=PreparationState.RAW
+            ),
+            ParsedMealItemSchema(
+                name="olio di oliva", quantity=10, unit="g", preparation_state=PreparationState.READY_TO_EAT
+            ),
+            ParsedMealItemSchema(
+                name="lenticchie cotte", quantity=200, unit="g", preparation_state=PreparationState.COOKED
+            ),
+            ParsedMealItemSchema(
+                name="banana", quantity=120, unit="g", preparation_state=PreparationState.READY_TO_EAT
+            ),
+            ParsedMealItemSchema(
+                name="uova intere", quantity=2, unit="piece", preparation_state=PreparationState.RAW
+            ),
+        ],
+    ).model_dump_json()
+
+    logging_service = MealLoggingService(
+        meal_repo=meal_repo,
+        food_repo=food_repo,
+        resolver=meal_resolver,
+        llm_client_getter=lambda _p: _ScriptedLLMClient([parsed_meal_json]),
+    )
+    log_result = await logging_service.log_from_text(
+        profile,
+        "A pranzo 80g riso basmati, 10g olio, 200g lenticchie cotte, 120g banana, 2 uova",
+    )
+    assert 2 <= item_max_in_flight <= 4
+    assert [it.input_quantity for it in log_result.meal_log.items] == [
+        80.0,
+        10.0,
+        200.0,
+        120.0,
+        2.0,
+    ]
+    assert [it.food_id for it in log_result.meal_log.items] == [
+        "seed_basmati_rice_raw",
+        "seed_olive_oil",
+        "seed_lentils_cooked",
+        "seed_banana",
+        "seed_whole_egg",
+    ]

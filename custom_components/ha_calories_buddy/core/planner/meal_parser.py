@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections.abc import Callable
@@ -20,6 +21,7 @@ from custom_components.ha_calories_buddy.core.llm.prompts.food_estimate import (
     schema_to_estimated_food,
 )
 from custom_components.ha_calories_buddy.core.llm.prompts.meal_parse import (
+    ParsedMealItemSchema,
     ParsedMealResponseSchema,
     build_meal_parse_prompts,
 )
@@ -154,19 +156,28 @@ class MealLoggingService:
         )
 
         estimator = LLMFoodEstimatorAdapter(llm_client)
-        resolved_items: list[ResolvedMealItem] = []
-        for parsed_item in parsed.items:
-            resolved = await self._resolver.resolve_item(
-                person_id=profile.person_id,
-                name=parsed_item.name,
-                brand=parsed_item.brand,
-                quantity=parsed_item.quantity,
-                unit=parsed_item.unit,
-                state=parsed_item.preparation_state,
-                language=profile.language,
-                llm_estimator=estimator,
+        sem = asyncio.Semaphore(4)
+
+        async def _resolve_parsed_item(
+            parsed_item: ParsedMealItemSchema,
+        ) -> ResolvedMealItem:
+            async with sem:
+                return await self._resolver.resolve_item(
+                    person_id=profile.person_id,
+                    name=parsed_item.name,
+                    brand=parsed_item.brand,
+                    quantity=parsed_item.quantity,
+                    unit=parsed_item.unit,
+                    state=parsed_item.preparation_state,
+                    language=profile.language,
+                    llm_estimator=estimator,
+                )
+
+        resolved_items: list[ResolvedMealItem] = list(
+            await asyncio.gather(
+                *(_resolve_parsed_item(parsed_item) for parsed_item in parsed.items)
             )
-            resolved_items.append(resolved)
+        )
 
         parsed_now_time: time | None = None
         if current_local_time:

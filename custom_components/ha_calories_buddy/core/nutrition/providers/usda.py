@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 import uuid
+from collections import OrderedDict
 from typing import Any
 
 import aiohttp
@@ -31,31 +34,158 @@ NUTRIENT_CARBS = 1005
 NUTRIENT_FAT = 1004
 NUTRIENT_FIBER = 1079
 
+_TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503})
+_DEFAULT_CACHE_MAX_ENTRIES = 512
+_DEFAULT_HIT_TTL_S = 900.0
+_DEFAULT_NEGATIVE_TTL_S = 300.0
+_DEFAULT_BACKOFF_BASE_S = 0.4
+
+
+class _CacheMissType:
+    """Sentinel distinguishing a cache miss from a cached None value."""
+
+
+_CACHE_MISS = _CacheMissType()
+
+
+class _BoundedTTLCache[K, V]:
+    """Bounded LRU + TTL in-memory cache backed by OrderedDict and time.monotonic()."""
+
+    def __init__(self, max_entries: int = _DEFAULT_CACHE_MAX_ENTRIES) -> None:
+        self._max_entries = max(0, int(max_entries))
+        self._entries: OrderedDict[K, tuple[float, V]] = OrderedDict()
+
+    def get(self, key: K) -> V | _CacheMissType:
+        """Return cached value if present and unexpired, else _CACHE_MISS."""
+        entry = self._entries.get(key)
+        if entry is None:
+            return _CACHE_MISS
+        expires_at, value = entry
+        if time.monotonic() >= expires_at:
+            del self._entries[key]
+            return _CACHE_MISS
+        self._entries.move_to_end(key)
+        return value
+
+    def set(self, key: K, value: V, ttl_s: float) -> None:
+        """Store a value with TTL and evict oldest entries when exceeding max_entries."""
+        if self._max_entries <= 0 or ttl_s <= 0.0:
+            return
+        expires_at = time.monotonic() + ttl_s
+        self._entries[key] = (expires_at, value)
+        self._entries.move_to_end(key)
+        while len(self._entries) > self._max_entries:
+            self._entries.popitem(last=False)
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
 
 class USDAProvider:
-    """Async client for USDA FoodData Central (enabled when an API key is supplied)."""
+    """Async client for USDA FoodData Central with TTL/negative caching and retries."""
 
     def __init__(
         self,
         session: aiohttp.ClientSession,
         api_key: str | None = None,
         timeout_s: float = 6.0,
+        backoff_base_s: float = _DEFAULT_BACKOFF_BASE_S,
+        cache_max_entries: int = _DEFAULT_CACHE_MAX_ENTRIES,
+        hit_ttl_s: float = _DEFAULT_HIT_TTL_S,
+        negative_ttl_s: float = _DEFAULT_NEGATIVE_TTL_S,
     ) -> None:
         self._session = session
         self._api_key = api_key.strip() if api_key else None
         self._timeout = aiohttp.ClientTimeout(total=timeout_s)
+        self.backoff_base_s = max(0.0, float(backoff_base_s))
+        self._hit_ttl_s = float(hit_ttl_s)
+        self._negative_ttl_s = float(negative_ttl_s)
+        self._search_cache: _BoundedTTLCache[tuple[str, int], list[FoodItem]] = (
+            _BoundedTTLCache(max_entries=cache_max_entries)
+        )
+        self._barcode_cache: _BoundedTTLCache[str, FoodItem | None] = _BoundedTTLCache(
+            max_entries=cache_max_entries
+        )
 
     @property
     def enabled(self) -> bool:
         """Return True if a USDA API key is configured."""
         return bool(self._api_key)
 
+    async def _get_json(
+        self,
+        params: dict[str, str | int],
+    ) -> tuple[dict[str, Any] | None, bool]:
+        """Execute USDA search GET with 1 retry on transient 429/5xx responses."""
+        for attempt in range(2):
+            retry_status: int | None = None
+            try:
+                async with self._session.get(
+                    USDA_SEARCH_URL,
+                    params=params,
+                    timeout=self._timeout,
+                ) as resp:
+                    if resp.status == 200:
+                        payload = await resp.json()
+                        if isinstance(payload, dict):
+                            return payload, False
+                        return None, False
+                    if resp.status == 404:
+                        log_event(
+                            _LOGGER,
+                            logging.WARNING,
+                            "usda_search_http_error",
+                            status=resp.status,
+                        )
+                        return None, True
+                    if resp.status in _TRANSIENT_HTTP_STATUSES and attempt == 0:
+                        retry_status = resp.status
+                    else:
+                        log_event(
+                            _LOGGER,
+                            logging.WARNING,
+                            "usda_search_http_error",
+                            status=resp.status,
+                        )
+                        return None, False
+            except (TimeoutError, aiohttp.ClientError, ValueError) as exc:
+                log_event(
+                    _LOGGER,
+                    logging.WARNING,
+                    "usda_search_request_failed",
+                    error_type=type(exc).__name__,
+                )
+                return None, False
+
+            if retry_status is not None:
+                log_event(
+                    _LOGGER,
+                    logging.WARNING,
+                    "usda_search_http_retry",
+                    status=retry_status,
+                    attempt=1,
+                )
+                if self.backoff_base_s > 0.0:
+                    await asyncio.sleep(self.backoff_base_s)
+
+        return None, False
+
     async def lookup_barcode(self, ean: str) -> FoodItem | None:
         """Search USDA by GTIN/UPC if enabled."""
-        if not self._api_key or not ean.strip():
+        clean_ean = ean.strip()
+        if not self._api_key or not clean_ean:
             return None
-        results = await self.search(ean.strip(), limit=1)
-        return results[0] if results else None
+
+        cached = self._barcode_cache.get(clean_ean)
+        if not isinstance(cached, _CacheMissType):
+            return cached
+
+        results, cacheable = await self._search_with_status(clean_ean, limit=1)
+        item = results[0] if results else None
+        if cacheable:
+            ttl = self._hit_ttl_s if item is not None else self._negative_ttl_s
+            self._barcode_cache.set(clean_ean, item, ttl)
+        return item
 
     async def search(
         self,
@@ -65,42 +195,45 @@ class USDAProvider:
         limit: int = 5,
     ) -> list[FoodItem]:
         """Search USDA FoodData Central foods."""
+        _ = language
+        results, _ = await self._search_with_status(query, brand=brand, limit=limit)
+        return results
+
+    async def _search_with_status(
+        self,
+        query: str,
+        brand: str | None = None,
+        limit: int = 5,
+    ) -> tuple[list[FoodItem], bool]:
+        """Execute cached USDA search returning (items, cacheable)."""
         if not self._api_key or not query.strip():
-            return []
+            return [], False
 
         terms = f"{query} {brand}".strip() if brand else query.strip()
+        safe_limit = max(1, min(limit, 10))
+        norm_terms = " ".join(terms.lower().split())
+        cache_key = (norm_terms, safe_limit)
+
+        cached = self._search_cache.get(cache_key)
+        if not isinstance(cached, _CacheMissType):
+            return list(cached), True
+
         params: dict[str, str | int] = {
             "api_key": self._api_key,
             "query": terms,
-            "pageSize": max(1, min(limit, 10)),
+            "pageSize": safe_limit,
         }
-        try:
-            async with self._session.get(
-                USDA_SEARCH_URL,
-                params=params,
-                timeout=self._timeout,
-            ) as resp:
-                if resp.status != 200:
-                    log_event(
-                        _LOGGER,
-                        logging.WARNING,
-                        "usda_search_http_error",
-                        status=resp.status,
-                    )
-                    return []
-                payload = await resp.json()
-        except (TimeoutError, aiohttp.ClientError, ValueError) as exc:
-            log_event(
-                _LOGGER,
-                logging.WARNING,
-                "usda_search_request_failed",
-                error_type=type(exc).__name__,
-            )
-            return []
+        payload, is_definitive_miss = await self._get_json(params)
+        if payload is None:
+            if is_definitive_miss:
+                self._search_cache.set(cache_key, [], self._negative_ttl_s)
+                return [], True
+            return [], False
 
         foods = payload.get("foods", [])
         if not isinstance(foods, list):
-            return []
+            self._search_cache.set(cache_key, [], self._negative_ttl_s)
+            return [], True
 
         results: list[FoodItem] = []
         for entry in foods:
@@ -109,7 +242,12 @@ class USDAProvider:
             item = self._entry_to_food_item(entry)
             if item is not None:
                 results.append(item)
-        return results[:limit]
+            if len(results) >= safe_limit:
+                break
+
+        ttl = self._hit_ttl_s if results else self._negative_ttl_s
+        self._search_cache.set(cache_key, list(results), ttl)
+        return list(results), True
 
     @staticmethod
     def _entry_to_food_item(entry: dict[str, Any]) -> FoodItem | None:

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Protocol
 
 from pydantic import BaseModel
@@ -49,6 +52,16 @@ class LLMEstimatorProtocol(Protocol):
         """Estimate nutrition per 100g when structured sources have no match."""
 
 
+@dataclass(frozen=True, slots=True)
+class FoodCandidateRequest:
+    """Single food candidate lookup input for deduplicated batch resolution."""
+
+    name: str
+    brand: str | None = None
+    food_id: str | None = None
+    state: PreparationState = PreparationState.UNSPECIFIED
+
+
 class ResolvedMealItem(BaseModel):
     """Fully resolved, deterministically computed meal item ready for persistence."""
 
@@ -91,9 +104,9 @@ class FoodResolver:
         if self._off is not None:
             external = await self._off.lookup_barcode(barcode)
             if external is not None:
-                await self._food_repo.upsert_global_food(external)
+                saved = await self._food_repo.upsert_global_food(external)
                 return await self._food_repo.get_effective_food(
-                    external.food_id, person_id=person_id
+                    saved.food_id, person_id=person_id
                 )
         return None
 
@@ -152,9 +165,13 @@ class FoodResolver:
             return local, total_count
 
         seen_ids = {f.food_id for f in local}
-        seen_barcodes = {f.barcode_ean for f in local if f.barcode_ean}
+        seen_barcodes = {
+            f.barcode_ean.strip()
+            for f in local
+            if f.barcode_ean and f.barcode_ean.strip()
+        }
         merged = list(local)
-        added_ext = 0
+        remaining = safe_limit - len(merged)
 
         providers: list[FoodProvider] = []
         if self._off is not None:
@@ -162,31 +179,75 @@ class FoodResolver:
         if has_usda and self._usda is not None:
             providers.append(self._usda)
 
-        for provider in providers:
-            remaining = safe_limit - len(merged)
-            if remaining <= 0:
-                break
-            external_items = await provider.search(
-                query,
-                brand=brand,
-                language=language,
-                limit=remaining,
-            )
-            for ext in external_items:
-                if ext.food_id in seen_ids or (
-                    ext.barcode_ean and ext.barcode_ean in seen_barcodes
+        raw_results: list[list[FoodItem] | BaseException] = await asyncio.gather(
+            *(
+                provider.search(
+                    query,
+                    brand=brand,
+                    language=language,
+                    limit=remaining,
+                )
+                for provider in providers
+            ),
+            return_exceptions=True,
+        )
+
+        new_items: list[FoodItem] = []
+        pending_ids = set(seen_ids)
+        pending_barcodes = set(seen_barcodes)
+        for provider, result in zip(providers, raw_results, strict=True):
+            if isinstance(result, BaseException):
+                if not isinstance(result, Exception):
+                    raise result
+                log_event(
+                    _LOGGER,
+                    logging.WARNING,
+                    "external_food_search_failed",
+                    provider=type(provider).__name__,
+                    error_type=type(result).__name__,
+                )
+                continue
+            for ext in result:
+                if len(new_items) >= remaining:
+                    break
+                clean_bc = (
+                    ext.barcode_ean.strip()
+                    if ext.barcode_ean and ext.barcode_ean.strip()
+                    else None
+                )
+                if ext.food_id in pending_ids or (
+                    clean_bc is not None and clean_bc in pending_barcodes
                 ):
                     continue
-                await self._food_repo.upsert_global_food(ext)
-                eff = await self._food_repo.get_effective_food(
-                    ext.food_id, person_id=person_id
+                new_items.append(ext)
+                pending_ids.add(ext.food_id)
+                if clean_bc is not None:
+                    pending_barcodes.add(clean_bc)
+
+        added_ext = 0
+        if new_items:
+            saved_foods = await self._food_repo.upsert_global_foods_batch(new_items)
+            saved_ids = [f.food_id for f in saved_foods]
+            hydrated_by_id = await self._food_repo.get_effective_foods_by_ids(
+                saved_ids, person_id=person_id
+            )
+            for fid in saved_ids:
+                eff = hydrated_by_id.get(fid)
+                if eff is None or eff.food_id in seen_ids:
+                    continue
+                eff_bc = (
+                    eff.barcode_ean.strip()
+                    if eff.barcode_ean and eff.barcode_ean.strip()
+                    else None
                 )
-                if eff is not None:
-                    merged.append(eff)
-                    seen_ids.add(eff.food_id)
-                    if eff.barcode_ean:
-                        seen_barcodes.add(eff.barcode_ean)
-                    added_ext += 1
+                if eff_bc is not None and eff_bc in seen_barcodes:
+                    continue
+                merged.append(eff)
+                seen_ids.add(eff.food_id)
+                if eff_bc is not None:
+                    seen_barcodes.add(eff_bc)
+                added_ext += 1
+
         return merged[:safe_limit], total_count + added_ext
 
     async def list_vault_foods(
@@ -228,6 +289,59 @@ class FoodResolver:
             if estimated is not None:
                 resolved = self._food_to_effective_unpersisted(estimated)
         return resolved
+
+    async def resolve_candidates_batch(
+        self,
+        *,
+        person_id: str,
+        requests: Sequence[FoodCandidateRequest],
+        language: str = "en",
+        llm_estimator: LLMEstimatorProtocol | None = None,
+        max_concurrency: int = 4,
+    ) -> list[EffectiveFood | None]:
+        """Resolve candidate foods concurrently with deduplication and preserved order."""
+        if not requests:
+            return []
+
+        key_order: list[tuple[str | None, str, str, PreparationState]] = []
+        unique_requests: dict[
+            tuple[str | None, str, str, PreparationState], FoodCandidateRequest
+        ] = {}
+        request_keys: list[tuple[str | None, str, str, PreparationState]] = []
+
+        for req in requests:
+            key = (
+                req.food_id or None,
+                normalize_text(req.name),
+                normalize_text(req.brand) if req.brand else "",
+                req.state,
+            )
+            request_keys.append(key)
+            if key not in unique_requests:
+                unique_requests[key] = req
+                key_order.append(key)
+
+        sem = asyncio.Semaphore(max(1, int(max_concurrency)))
+
+        async def _resolve_one(
+            key: tuple[str | None, str, str, PreparationState],
+        ) -> tuple[tuple[str | None, str, str, PreparationState], EffectiveFood | None]:
+            req = unique_requests[key]
+            async with sem:
+                resolved = await self.resolve_food_candidate(
+                    person_id=person_id,
+                    name=req.name,
+                    brand=req.brand,
+                    food_id=req.food_id,
+                    state=req.state,
+                    language=language,
+                    llm_estimator=llm_estimator,
+                )
+            return key, resolved
+
+        pairs = await asyncio.gather(*(_resolve_one(key) for key in key_order))
+        resolved_by_key = dict(pairs)
+        return [resolved_by_key[key] for key in request_keys]
 
     async def resolve_item(
         self,
@@ -371,6 +485,7 @@ class FoodResolver:
                 return by_barcode
 
         preferred_state = None if state == PreparationState.UNSPECIFIED else state
+        off_searched = False
 
         # Tier 1 & 2 (strict brand when a brand was explicitly requested)
         if brand:
@@ -386,6 +501,7 @@ class FoodResolver:
 
             # Try Open Food Facts specifically for the requested brand before generic fallback
             if self._off is not None:
+                off_searched = True
                 off_hits = await self._off.search(
                     name, brand=brand, language=language, limit=3
                 )
@@ -397,9 +513,9 @@ class FoodResolver:
                 ]
                 chosen = branded_hits[0] if branded_hits else (off_hits[0] if off_hits else None)
                 if chosen is not None:
-                    await self._food_repo.upsert_global_food(chosen)
+                    saved = await self._food_repo.upsert_global_food(chosen)
                     return await self._food_repo.get_effective_food(
-                        chosen.food_id, person_id=person_id
+                        saved.food_id, person_id=person_id
                     )
 
         # Tier 1 & 2 (unbranded / general Vault match)
@@ -413,16 +529,20 @@ class FoodResolver:
         if local_match is not None:
             return local_match
 
-        # Tier 3: Open Food Facts -> optional USDA
-        for provider in (self._off, self._usda):
-            if provider is None:
-                continue
+        # Tier 3: Open Food Facts (unless already queried above) -> optional USDA
+        tier3_providers: list[FoodProvider] = []
+        if self._off is not None and not off_searched:
+            tier3_providers.append(self._off)
+        if self._usda is not None and getattr(self._usda, "enabled", True):
+            tier3_providers.append(self._usda)
+
+        for provider in tier3_providers:
             hits = await provider.search(name, brand=brand, language=language, limit=3)
             if hits:
                 chosen = hits[0]
-                await self._food_repo.upsert_global_food(chosen)
+                saved = await self._food_repo.upsert_global_food(chosen)
                 return await self._food_repo.get_effective_food(
-                    chosen.food_id, person_id=person_id
+                    saved.food_id, person_id=person_id
                 )
 
         return None

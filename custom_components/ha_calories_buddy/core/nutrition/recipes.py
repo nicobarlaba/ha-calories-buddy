@@ -29,7 +29,10 @@ from custom_components.ha_calories_buddy.core.nutrition.calculator import (
     compute_macros_for_grams,
     sum_macros,
 )
-from custom_components.ha_calories_buddy.core.nutrition.resolver import FoodResolver
+from custom_components.ha_calories_buddy.core.nutrition.resolver import (
+    FoodCandidateRequest,
+    FoodResolver,
+)
 from custom_components.ha_calories_buddy.core.nutrition.units import (
     convert_to_grams,
     normalize_unit,
@@ -143,16 +146,25 @@ class RecipeService:
             LLMFoodEstimatorAdapter(llm_client) if llm_client is not None else None
         )
 
+        resolved_foods = await self._resolver.resolve_candidates_batch(
+            person_id=profile.person_id,
+            requests=[
+                FoodCandidateRequest(
+                    name=ing.name,
+                    food_id=ing.food_id,
+                    state=ing.state,
+                )
+                for ing in ingredients
+            ],
+            language=profile.language,
+            llm_estimator=estimator,
+            max_concurrency=4,
+        )
+
         resolved_ings: list[RecipeIngredient] = []
-        for idx, ing in enumerate(ingredients):
-            food = await self._resolver.resolve_food_candidate(
-                person_id=profile.person_id,
-                name=ing.name,
-                food_id=ing.food_id,
-                state=ing.state,
-                language=profile.language,
-                llm_estimator=estimator,
-            )
+        for idx, (ing, food) in enumerate(
+            zip(ingredients, resolved_foods, strict=True)
+        ):
             if food is None:
                 raise ValueError(f"Ingredient not found in Food Vault: {ing.name}")
 
@@ -316,15 +328,22 @@ class RecipeService:
             response_model=ParsedRecipeSchema,
         )
 
+        resolved_foods = await self._resolver.resolve_candidates_batch(
+            person_id=profile.person_id,
+            requests=[
+                FoodCandidateRequest(
+                    name=ing.name,
+                    state=ing.preparation_state,
+                )
+                for ing in parsed.ingredients
+            ],
+            language=profile.language,
+            llm_estimator=None,
+            max_concurrency=4,
+        )
+
         draft_ingredients: list[dict[str, Any]] = []
-        for ing in parsed.ingredients:
-            food = await self._resolver.resolve_food_candidate(
-                person_id=profile.person_id,
-                name=ing.name,
-                state=ing.preparation_state,
-                language=profile.language,
-                llm_estimator=None,
-            )
+        for ing, food in zip(parsed.ingredients, resolved_foods, strict=True):
             canon_unit = normalize_unit(ing.unit or "g")
             grams, _ = convert_to_grams(ing.quantity, canon_unit, food)
             draft_ingredients.append(
