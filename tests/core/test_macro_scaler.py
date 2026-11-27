@@ -15,8 +15,10 @@ from custom_components.ha_calories_buddy.core.models import (
     TargetMode,
 )
 from custom_components.ha_calories_buddy.core.physiology.targets import TargetResult
+from custom_components.ha_calories_buddy.core.planner import macro_scaler
 from custom_components.ha_calories_buddy.core.planner.macro_scaler import (
     ScalableIngredientInput,
+    _gram_bounds,
     allocate_slot_targets,
     classify_ingredient_role,
     compute_smart_slot_budget,
@@ -24,6 +26,7 @@ from custom_components.ha_calories_buddy.core.planner.macro_scaler import (
     scale_meal_ingredients,
 )
 from custom_components.ha_calories_buddy.core.planner.slot_resolver import (
+    _SORTED_SYNONYM_ITEMS,
     default_slots_for_language,
     slot_approx_minutes,
 )
@@ -309,3 +312,84 @@ def test_semantic_six_slot_allocation_and_slot_times() -> None:
     assert sum(m.carbs_g for m in alloc.values()) == pytest.approx(240.0, abs=0.5)
     assert sum(m.fat_g for m in alloc.values()) == pytest.approx(64.0, abs=0.5)
     assert sum((m.fiber_g or 0.0) for m in alloc.values()) == pytest.approx(30.0, abs=0.5)
+
+
+def test_oversized_proposed_grams_enforce_lo_le_hi_and_ceilings() -> None:
+    """Verify oversized LLM weights never produce lo > hi and always respect culinary ceilings."""
+    pasta = _food("f_pasta", "Pasta di Semola", "pasta", kcal=357, p=12.5, c=72.0, f=1.5, yf=2.2)
+    zucchini = _food("f_zuc", "Zucchine", "vegetables", kcal=17, p=1.2, c=3.1, f=0.3, fib=1.0)
+    chicken = _food("f_chicken", "Petto di pollo", "poultry", kcal=110, p=23.1, c=0.0, f=1.9)
+    tofu = _food("f_tofu", "Tofu", "legumes", state=PreparationState.READY_TO_EAT, kcal=120, p=14.0, c=2.0, f=6.0)
+    oil = _food("f_oil", "Olio EVO", "oil", state=PreparationState.READY_TO_EAT, kcal=884, p=0, c=0, f=98.2)
+    almonds = _food("f_alm", "Mandorle", "nuts", state=PreparationState.READY_TO_EAT, kcal=579, p=21.2, c=9.5, f=49.9)
+    bread = _food("f_bread", "Pane integrale", "bread", state=PreparationState.READY_TO_EAT, kcal=247, p=8.5, c=44.0, f=2.5)
+    soy_sauce = _food("f_soy", "Soy Sauce", "beverage", state=PreparationState.READY_TO_EAT, kcal=15, p=2.0, c=1.5, f=0.0)
+
+    main_target = Macros(kcal=700.0, protein_g=48.0, carbs_g=80.0, fat_g=20.0, fiber_g=10.0)
+    light_target = Macros(kcal=320.0, protein_g=20.0, carbs_g=35.0, fat_g=10.0, fiber_g=5.0)
+
+    oversized_cases = [
+        (ScalableIngredientInput("Pasta", pasta, 350.0, PreparationState.RAW, IngredientRole.CARB_ANCHOR), main_target, 180.0),
+        (ScalableIngredientInput("Pasta", pasta, 450.0, PreparationState.RAW, IngredientRole.CARB_ANCHOR), light_target, 180.0),
+        (ScalableIngredientInput("Pane", bread, 950.0, PreparationState.READY_TO_EAT, IngredientRole.CARB_ANCHOR), main_target, 400.0),
+        (ScalableIngredientInput("Zucchine", zucchini, 600.0, PreparationState.RAW, IngredientRole.PRODUCE_FIXED), main_target, 400.0),
+        (ScalableIngredientInput("Pollo", chicken, 700.0, PreparationState.RAW, IngredientRole.PROTEIN_ANCHOR), main_target, 360.0),
+        (ScalableIngredientInput("Pollo", chicken, 700.0, PreparationState.RAW, IngredientRole.PROTEIN_ANCHOR), light_target, 320.0),
+        (ScalableIngredientInput("Tofu", tofu, 800.0, PreparationState.READY_TO_EAT, IngredientRole.PROTEIN_ANCHOR), main_target, 350.0),
+        (ScalableIngredientInput("Olio EVO", oil, 100.0, PreparationState.READY_TO_EAT, IngredientRole.FAT_ANCHOR), main_target, 25.0),
+        (ScalableIngredientInput("Mandorle", almonds, 200.0, PreparationState.READY_TO_EAT, IngredientRole.FAT_ANCHOR), main_target, 60.0),
+        (ScalableIngredientInput("Soy Sauce", soy_sauce, 20.0, PreparationState.READY_TO_EAT, IngredientRole.CONDIMENT_FIXED), main_target, 24.0),
+    ]
+    for item, tgt, ceiling in oversized_cases:
+        lo, hi = _gram_bounds(item, target=tgt)
+        assert lo <= hi, (item.name, lo, hi)
+        assert hi <= ceiling, (item.name, hi, ceiling)
+
+    # Full meal scaling with wildly oversized inputs clamps within culinary ceilings cleanly
+    scaled, _, _ = scale_meal_ingredients(
+        [
+            ScalableIngredientInput("Pasta", pasta, 350.0, PreparationState.RAW, IngredientRole.CARB_ANCHOR),
+            ScalableIngredientInput("Zucchine", zucchini, 600.0, PreparationState.RAW, IngredientRole.PRODUCE_FIXED),
+            ScalableIngredientInput("Pollo", chicken, 700.0, PreparationState.RAW, IngredientRole.PROTEIN_ANCHOR),
+            ScalableIngredientInput("Olio EVO", oil, 100.0, PreparationState.READY_TO_EAT, IngredientRole.FAT_ANCHOR),
+        ],
+        main_target,
+    )
+    grams_by_name = {item.name: item.grams for item in scaled}
+    assert grams_by_name["Pasta"] <= 180.0
+    assert grams_by_name["Zucchine"] <= 400.0
+    assert grams_by_name["Pollo"] <= 360.0
+    assert grams_by_name["Olio EVO"] <= 25.0
+
+
+def test_o1_coordinate_descent_tight_convergence_and_cleanup() -> None:
+    """Verify O(1) incremental coordinate descent achieves tight macro fit and dead helper is gone."""
+    assert not hasattr(macro_scaler, "_macros_loss")
+
+    # Verify slot_resolver module-level synonym table is pre-sorted descending by alias length
+    lengths = [len(alias) for alias, _ in _SORTED_SYNONYM_ITEMS]
+    assert lengths == sorted(lengths, reverse=True)
+
+    chicken = _food("f_chicken", "Chicken", "poultry", kcal=110, p=23.1, c=0.0, f=1.9)
+    rice = _food("f_rice", "Basmati Rice", "rice", kcal=352, p=8.5, c=77.7, f=0.5, fib=1.4)
+    oil = _food("f_oil", "Olive Oil", "oil", state=PreparationState.READY_TO_EAT, kcal=884, p=0.0, c=0.0, f=98.2)
+    broccoli = _food("f_broc", "Broccoli", "vegetables", kcal=34, p=2.8, c=6.6, f=0.4, fib=2.6)
+
+    target = Macros(kcal=680.0, protein_g=52.0, carbs_g=78.0, fat_g=18.0, fiber_g=8.0)
+    scaled, total, warn = scale_meal_ingredients(
+        [
+            ScalableIngredientInput("Chicken", chicken, 100.0, PreparationState.RAW, IngredientRole.PROTEIN_ANCHOR),
+            ScalableIngredientInput("Basmati Rice", rice, 60.0, PreparationState.RAW, IngredientRole.CARB_ANCHOR),
+            ScalableIngredientInput("Olive Oil", oil, 5.0, PreparationState.READY_TO_EAT, IngredientRole.FAT_ANCHOR),
+            ScalableIngredientInput("Broccoli", broccoli, 150.0, PreparationState.RAW, IngredientRole.PRODUCE_FIXED),
+        ],
+        target,
+    )
+    assert warn is False
+    assert abs(total.kcal - target.kcal) / target.kcal <= 0.03
+    assert abs(total.protein_g - target.protein_g) / target.protein_g <= 0.05
+    assert abs(total.carbs_g - target.carbs_g) / target.carbs_g <= 0.06
+    assert abs(total.fat_g - target.fat_g) / target.fat_g <= 0.08
+    # Returned total matches sum of individual planned ingredient macros
+    assert total.kcal == pytest.approx(sum(i.macros.kcal for i in scaled), abs=0.2)
+    assert total.protein_g == pytest.approx(sum(i.macros.protein_g for i in scaled), abs=0.2)

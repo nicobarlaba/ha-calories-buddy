@@ -64,6 +64,10 @@ _SYNONYM_TO_GROUP: dict[str, str] = {
     for alias in aliases
 }
 
+_SORTED_SYNONYM_ITEMS: tuple[tuple[str, str], ...] = tuple(
+    sorted(_SYNONYM_TO_GROUP.items(), key=lambda pair: len(pair[0]), reverse=True)
+)
+
 _EVENING_SNACK_PHRASES = (
     "serale",
     "notturno",
@@ -99,9 +103,7 @@ def canonical_slot_group(slot_name: str) -> str:
     exact = _SYNONYM_TO_GROUP.get(norm)
     if exact is not None:
         return exact
-    for alias, group in sorted(
-        _SYNONYM_TO_GROUP.items(), key=lambda pair: len(pair[0]), reverse=True
-    ):
+    for alias, group in _SORTED_SYNONYM_ITEMS:
         if alias and alias in norm:
             return group
     return "other"
@@ -250,10 +252,8 @@ def resolve_meal_slot(
     # 2. Canonical EN <-> IT synonym mapping onto configured slots
     raw_group = _SYNONYM_TO_GROUP.get(norm_raw)
     if raw_group is None:
-        for alias, grp in sorted(
-            _SYNONYM_TO_GROUP.items(), key=lambda pair: len(pair[0]), reverse=True
-        ):
-            if alias in norm_raw:
+        for alias, grp in _SORTED_SYNONYM_ITEMS:
+            if alias and alias in norm_raw:
                 raw_group = grp
                 break
 

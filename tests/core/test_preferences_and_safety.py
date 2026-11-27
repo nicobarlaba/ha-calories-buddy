@@ -9,28 +9,46 @@ import pytest
 
 from custom_components.ha_calories_buddy.core.models import (
     EffectiveFood,
+    FoodItem,
     FoodSource,
+    IngredientRole,
     LabelStandard,
     Macros,
     MealFeedbackRating,
     MealLog,
     MealLogItem,
+    MealPlan,
+    MealPlanDay,
+    MealPlanItem,
     MealStatus,
     PersonProfile,
+    PlannedIngredient,
     PreferenceScope,
     PreferenceStance,
     PreparationState,
 )
 from custom_components.ha_calories_buddy.core.planner.preferences import (
+    PreferenceContext,
     PreferenceEngine,
+    _compile_banned_regex,
+)
+from custom_components.ha_calories_buddy.core.planner.shopping import (
+    ShoppingListService,
 )
 from custom_components.ha_calories_buddy.core.storage.database import Database
+from custom_components.ha_calories_buddy.core.storage.food_repo import FoodRepository
 from custom_components.ha_calories_buddy.core.storage.meal_repo import MealRepository
+from custom_components.ha_calories_buddy.core.storage.plan_repo import (
+    MealPlanRepository,
+)
 from custom_components.ha_calories_buddy.core.storage.preference_repo import (
     PreferenceRepository,
 )
 from custom_components.ha_calories_buddy.core.storage.profile_repo import (
     ProfileRepository,
+)
+from custom_components.ha_calories_buddy.core.storage.shopping_repo import (
+    ShoppingRepository,
 )
 
 
@@ -343,3 +361,225 @@ async def test_zero_trust_hard_constraints_allergens_and_regimes(db: Database) -
         ingredient_names=["Manzo"],
         context=p_ctx,
     )
+
+
+def test_precompiled_regex_word_boundaries_multi_allergen_and_check_raw_false() -> None:
+    """Verify precompiled regex cache, word-boundary safety, multi-allergen matching, and check_raw=False."""
+    assert _compile_banned_regex(()) is None
+    assert _compile_banned_regex(("",)) is None
+
+    _compile_banned_regex.cache_clear()
+    ctx = PreferenceContext(
+        person_id="p_multi",
+        banned_keywords=["noce", "noci", "arachidi", "gamberi", "egg", "egg white"],
+        banned_categories=["dairy"],
+        never_suggest_titles=["Pollo alla piastra"],
+    )
+
+    # Word-boundary safety: 'nocera' and 'panoce' must not trigger 'noce'
+    assert (
+        PreferenceEngine.check_hard_constraints(
+            title="Pollo stile Nocera e panoce dorato",
+            ingredient_names=["Salsa Nocera", "Patate"],
+            context=ctx,
+        )
+        == []
+    )
+    # Exact standalone 'noce' does match, and multi-allergen title preserves distinct order
+    multi_title_violations = PreferenceEngine.check_hard_constraints(
+        title="Insalata con noce, arachidi e gamberi più arachidi",
+        ingredient_names=["Egg white strapazzato", "Noci tritate"],
+        context=ctx,
+    )
+    assert multi_title_violations == [
+        "title_matches_forbidden:noce",
+        "title_matches_forbidden:arachidi",
+        "title_matches_forbidden:gamberi",
+        "ingredient:Egg white strapazzato->forbidden:egg white",
+        "ingredient:Noci tritate->forbidden:noci",
+    ]
+    assert _compile_banned_regex.cache_info().hits >= 1
+
+    # check_raw=False skips never_suggest, title, and ingredient_names while checking resolved_foods
+    dairy_food = EffectiveFood(
+        food_id="f_milk",
+        name="Latte con arachidi",
+        normalized_name="latte con arachidi",
+        category="dairy",
+        preparation_state=PreparationState.READY_TO_EAT,
+        macros_per_100g=Macros(kcal=64, protein_g=3.3, carbs_g=4.9, fat_g=3.6),
+        label_standard=LabelStandard.EU,
+        yield_factor=1.0,
+        source=FoodSource.SEED,
+        verified=True,
+        atwater_warning=False,
+    )
+    raw_skipped = PreferenceEngine.check_hard_constraints(
+        title="Pollo alla piastra con gamberi",
+        ingredient_names=["Arachidi"],
+        resolved_foods=[dairy_food],
+        context=ctx,
+        check_raw=False,
+    )
+    assert raw_skipped == [
+        "category:Latte con arachidi(dairy)->forbidden_regime",
+        "food:Latte con arachidi->forbidden:arachidi",
+    ]
+    assert (
+        PreferenceEngine.check_hard_constraints(
+            title="Pollo alla piastra con gamberi",
+            ingredient_names=["Arachidi"],
+            resolved_foods=[],
+            context=ctx,
+            check_raw=False,
+        )
+        == []
+    )
+
+
+async def test_list_preferred_brands_lightweight_and_shopping_batch_paths(
+    db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify list_preferred_brands skips meal/feedback queries and shopping uses lightweight batch paths."""
+    import json
+
+    profile_repo = ProfileRepository(db)
+    pref_repo = PreferenceRepository(db)
+    meal_repo = MealRepository(db)
+    food_repo = FoodRepository(db)
+    plan_repo = MealPlanRepository(db)
+    shopping_repo = ShoppingRepository(db)
+
+    alice = _person("p_alice_brand", "Alice", language="it")
+    await profile_repo.upsert_person(alice)
+
+    # Global preferred brands: Scotti (kept) and Barilla (overridden to DISLIKE by Alice)
+    await pref_repo.upsert_preference(
+        scope=PreferenceScope.GLOBAL,
+        target_type="brand",
+        target_value="Scotti",
+        stance=PreferenceStance.PREFERRED_BRAND,
+        notes="riso basmati",
+    )
+    await pref_repo.upsert_preference(
+        scope=PreferenceScope.GLOBAL,
+        target_type="brand",
+        target_value="Barilla",
+        stance=PreferenceStance.PREFERRED_BRAND,
+        notes="pasta",
+    )
+    await pref_repo.upsert_preference(
+        scope=PreferenceScope.PERSON,
+        person_id=alice.person_id,
+        target_type="brand",
+        target_value="Barilla",
+        stance=PreferenceStance.DISLIKE,
+        notes="Prefer De Cecco",
+    )
+    await pref_repo.upsert_preference(
+        scope=PreferenceScope.PERSON,
+        person_id=alice.person_id,
+        target_type="brand",
+        target_value="De Cecco",
+        stance=PreferenceStance.PREFERRED_BRAND,
+        notes="pasta",
+    )
+
+    engine = PreferenceEngine(pref_repo, meal_repo)
+
+    async def _forbid_call(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("Heavy query method should not be invoked on lightweight path")
+
+    # Ensure list_preferred_brands never touches meal_repo or list_feedback
+    monkeypatch.setattr(meal_repo, "get_top_frequent_foods", _forbid_call)
+    monkeypatch.setattr(meal_repo, "get_recent_meal_titles", _forbid_call)
+    monkeypatch.setattr(meal_repo, "get_eaten_today_foods", _forbid_call)
+    monkeypatch.setattr(pref_repo, "list_feedback", _forbid_call)
+
+    brands = await engine.list_preferred_brands(alice)
+    brand_values = {entry.target_value for entry in brands}
+    assert brand_values == {"Scotti", "De Cecco"}
+
+    # Verify ShoppingListService.generate_draft uses lightweight repo & batch food APIs
+    await food_repo.upsert_global_food(
+        FoodItem(
+            food_id="f_rice_shop",
+            name="Basmati Rice",
+            name_it="Riso Basmati",
+            normalized_name="riso basmati",
+            category="rice",
+            preparation_state=PreparationState.RAW,
+            macros_per_100g=Macros(kcal=350, protein_g=8, carbs_g=77, fat_g=0.8),
+            label_standard=LabelStandard.EU,
+            yield_factor=2.5,
+            source=FoodSource.SEED,
+            verified=True,
+        )
+    )
+    today = date(2026, 11, 26)
+    await plan_repo.save_plan(
+        MealPlan(
+            plan_id="plan_shop_batch",
+            person_id=alice.person_id,
+            start_date=today,
+            end_date=today,
+            days=[
+                MealPlanDay(
+                    plan_day_id="day_shop_0",
+                    plan_id="plan_shop_batch",
+                    plan_date=today,
+                    target_macros=Macros(kcal=1800, protein_g=120, carbs_g=200, fat_g=55),
+                    items=[
+                        MealPlanItem(
+                            plan_item_id="item_shop_0",
+                            plan_day_id="day_shop_0",
+                            meal_slot="Pranzo",
+                            title="Riso semplice",
+                            recipe_json=json.dumps({"steps": ["Large recipe payload"]}),
+                            ingredients_json=json.dumps(
+                                [
+                                    PlannedIngredient(
+                                        food_id="f_rice_shop",
+                                        name="Riso Basmati",
+                                        grams=100.0,
+                                        preparation_state=PreparationState.RAW,
+                                        role=IngredientRole.CARB_ANCHOR,
+                                        macros=Macros(kcal=350, protein_g=8, carbs_g=77, fat_g=0.8),
+                                    ).model_dump(mode="json")
+                                ]
+                            ),
+                            macros=Macros(kcal=350, protein_g=8, carbs_g=77, fat_g=0.8),
+                        )
+                    ],
+                )
+            ],
+        )
+    )
+
+    monkeypatch.setattr(engine, "build_context", _forbid_call)
+    monkeypatch.setattr(plan_repo, "get_active_plan", _forbid_call)
+    monkeypatch.setattr(food_repo, "get_effective_food", _forbid_call)
+
+    include_recipe_flags: list[bool] = []
+    orig_get_items = plan_repo.get_plan_items_for_range
+
+    async def _spy_get_items(*args: object, **kwargs: object) -> object:
+        include_recipe_flags.append(bool(kwargs.get("include_recipe_json", True)))
+        return await orig_get_items(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(plan_repo, "get_plan_items_for_range", _spy_get_items)
+
+    shopping_svc = ShoppingListService(
+        plan_repo=plan_repo,
+        meal_repo=meal_repo,
+        food_repo=food_repo,
+        shopping_repo=shopping_repo,
+        preference_engine=engine,
+    )
+    draft = await shopping_svc.generate_draft(alice, [alice], today, today)
+    assert draft.plan_id == "plan_shop_batch"
+    assert include_recipe_flags == [False]
+    assert len(draft.items) == 1
+    assert draft.items[0].brand == "Scotti"
+    assert draft.items[0].quantity == 100.0

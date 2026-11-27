@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date
+from functools import lru_cache
 
 from pydantic import BaseModel, Field
 
@@ -324,17 +325,11 @@ class PreferenceEngine:
         self._meal_repo = meal_repo
         self._global_notes_getter = global_notes_getter
 
-    async def build_context(
-        self,
-        profile: PersonProfile,
-        reference_date: date | None = None,
-    ) -> PreferenceContext:
-        """Merge global household rules with person overrides and consumption history."""
-        ref_date = reference_date or date.today()
-        raw_entries = await self._pref_repo.list_preferences(
-            profile.person_id, include_global=True
-        )
-        # Merge global -> person so person strictly overrides global on matching target
+    @staticmethod
+    def _merge_effective_entries(
+        raw_entries: Sequence[PreferenceEntry],
+    ) -> list[PreferenceEntry]:
+        """Merge global and person preference entries so person overrides global on target."""
         merged_map: dict[tuple[str, str], PreferenceEntry] = {}
         for entry in raw_entries:
             if entry.scope == PreferenceScope.GLOBAL:
@@ -344,8 +339,33 @@ class PreferenceEngine:
             if entry.scope == PreferenceScope.PERSON:
                 key = (entry.target_type.lower(), normalize_text(entry.target_value))
                 merged_map[key] = entry
+        return list(merged_map.values())
 
-        effective_entries = list(merged_map.values())
+    async def list_preferred_brands(
+        self, profile: PersonProfile
+    ) -> list[PreferenceEntry]:
+        """Resolve effective PREFERRED_BRAND entries without meal or feedback queries."""
+        raw_entries = await self._pref_repo.list_preferences(
+            person_id=profile.person_id, include_global=True
+        )
+        effective_entries = self._merge_effective_entries(raw_entries)
+        return [
+            entry
+            for entry in effective_entries
+            if entry.stance == PreferenceStance.PREFERRED_BRAND
+        ]
+
+    async def build_context(
+        self,
+        profile: PersonProfile,
+        reference_date: date | None = None,
+    ) -> PreferenceContext:
+        """Merge global household rules with person overrides and consumption history."""
+        ref_date = reference_date or date.today()
+        raw_entries = await self._pref_repo.list_preferences(
+            person_id=profile.person_id, include_global=True
+        )
+        effective_entries = self._merge_effective_entries(raw_entries)
 
         hard_terms: set[str] = set()
         for raw_term in (
@@ -459,30 +479,41 @@ class PreferenceEngine:
     @staticmethod
     def check_hard_constraints(
         *,
-        title: str,
-        ingredient_names: list[str],
-        resolved_foods: list[EffectiveFood | None] | None = None,
+        title: str = "",
+        ingredient_names: Sequence[str] = (),
+        resolved_foods: Sequence[EffectiveFood | None] | None = None,
         context: PreferenceContext,
+        check_raw: bool = True,
     ) -> list[str]:
         """Deterministically verify that no allergen, blacklist, or banned regime slips in."""
         violations: list[str] = []
-        norm_never = {normalize_text(t) for t in context.never_suggest_titles if normalize_text(t)}
-        norm_title = normalize_text(title)
-        if norm_title and norm_title in norm_never:
-            violations.append(f"never_suggest:{title}")
-
-        banned_kws = [kw for kw in context.banned_keywords if kw]
+        banned_re = _compile_banned_regex(tuple(context.banned_keywords))
         banned_cats = {c.lower() for c in context.banned_categories}
 
-        if banned_kws:
-            for kw in banned_kws:
-                if _word_match(kw, norm_title):
-                    violations.append(f"title_matches_forbidden:{kw}")
+        if check_raw:
+            norm_title = normalize_text(title)
+            if norm_title:
+                norm_never = {
+                    norm
+                    for t in context.never_suggest_titles
+                    if (norm := normalize_text(t))
+                }
+                if norm_title in norm_never:
+                    violations.append(f"never_suggest:{title}")
+                if banned_re is not None:
+                    for kw in dict.fromkeys(
+                        m.group(0) for m in banned_re.finditer(norm_title)
+                    ):
+                        violations.append(f"title_matches_forbidden:{kw}")
 
-            for name in ingredient_names:
-                norm_ing = normalize_text(name)
-                for kw in banned_kws:
-                    if _word_match(kw, norm_ing):
+            if banned_re is not None:
+                for name in ingredient_names:
+                    norm_ing = normalize_text(name)
+                    if not norm_ing:
+                        continue
+                    for kw in dict.fromkeys(
+                        m.group(0) for m in banned_re.finditer(norm_ing)
+                    ):
                         violations.append(f"ingredient:{name}->forbidden:{kw}")
 
         if resolved_foods:
@@ -493,28 +524,37 @@ class PreferenceEngine:
                     violations.append(
                         f"category:{food.name}({food.category})->forbidden_regime"
                     )
-                text_pool = " ".join(
-                    filter(
-                        None,
-                        [
-                            normalize_text(food.name),
-                            normalize_text(food.name_it or ""),
-                            normalize_text(food.brand or ""),
-                            *food.aliases,
-                        ],
+                if banned_re is not None:
+                    text_pool = " ".join(
+                        filter(
+                            None,
+                            [
+                                normalize_text(food.name),
+                                normalize_text(food.name_it or ""),
+                                normalize_text(food.brand or ""),
+                                *(normalize_text(a) for a in food.aliases),
+                            ],
+                        )
                     )
-                )
-                for kw in banned_kws:
-                    if _word_match(kw, text_pool):
-                        violations.append(f"food:{food.name}->forbidden:{kw}")
+                    if text_pool:
+                        for kw in dict.fromkeys(
+                            m.group(0) for m in banned_re.finditer(text_pool)
+                        ):
+                            violations.append(f"food:{food.name}->forbidden:{kw}")
 
         # Deduplicate while preserving order
         return list(dict.fromkeys(violations))
 
 
-def _word_match(keyword: str, haystack: str) -> bool:
-    """Word-boundary match preventing false positives (e.g. 'noce' vs 'nocera')."""
-    if not keyword or not haystack:
-        return False
-    pattern = rf"(?:^|\b){re.escape(keyword)}(?:\b|$)"
-    return bool(re.search(pattern, haystack))
+@lru_cache(maxsize=64)
+def _compile_banned_regex(keywords: tuple[str, ...]) -> re.Pattern[str] | None:
+    """Compile a single word-boundary alternation regex for normalized banned keywords."""
+    ordered = sorted(
+        {kw for kw in keywords if kw},
+        key=lambda kw: (-len(kw), kw),
+    )
+    if not ordered:
+        return None
+    return re.compile(
+        r"(?:^|\b)(?:" + "|".join(re.escape(k) for k in ordered) + r")(?:\b|$)"
+    )

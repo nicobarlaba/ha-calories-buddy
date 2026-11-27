@@ -207,7 +207,8 @@ def calculate_adaptive_tdee(
     """Closed-loop hybrid Adaptive TDEE calibrating energy balance from intake + weight/BF EMA.
 
     Falls back to Wearable-Dynamic (if >= 3 wearable days exist) or Static BMR*PAL during
-    bootstrap (< 14 days span or < 4 weigh-ins) or low food-logging adherence (< 70%).
+    bootstrap (< 14 days span, < 4 weigh-ins, or < 7 days weigh-in span) or low
+    food-logging adherence (< 70%).
     """
     ref_today = today or date.today()
     win_start = ref_today - timedelta(days=28)
@@ -258,11 +259,17 @@ def calculate_adaptive_tdee(
     else:
         window_days = 0
 
+    raw_span_days = (
+        (weigh_snaps[-1].snap_date - weigh_snaps[0].snap_date).days
+        if weigh_ins >= 2
+        else 0
+    )
+
     adherence = (logged_days / window_days) if window_days > 0 else 0.0
-    if window_days < 14 or weigh_ins < 4 or adherence < 0.70:
+    if window_days < 14 or weigh_ins < 4 or raw_span_days < 7 or adherence < 0.70:
         confidence = (
             "bootstrapping"
-            if (window_days < 14 or weigh_ins < 4)
+            if (window_days < 14 or weigh_ins < 4 or raw_span_days < 7)
             else "low_adherence"
         )
         fallback_eng = "wearable_dynamic" if has_wearable else "static"
@@ -302,59 +309,83 @@ def calculate_adaptive_tdee(
             fallback_engine=fallback_eng,
         )
 
-    # Compute weight EMA trajectory cleanly across sorted weigh-ins
-    if all(s.weight_ema_kg is not None for s in weigh_snaps):
-        w_emas = [float(s.weight_ema_kg) for s in weigh_snaps if s.weight_ema_kg is not None]
-    else:
-        w_emas = []
-        cur_w_ema: float | None = None
-        for s in weigh_snaps:
-            assert s.weight_kg is not None
+    # Walk weight EMAs sequentially, preserving stored EMAs and filling only gaps
+    w_emas: list[float] = []
+    w_ema_by_date: dict[date, float] = {}
+    cur_w_ema: float | None = None
+    for s in weigh_snaps:
+        assert s.weight_kg is not None
+        if s.weight_ema_kg is not None:
+            cur_w_ema = float(s.weight_ema_kg)
+        else:
             cur_w_ema = update_ema(cur_w_ema, s.weight_kg, alpha=0.12)
-            w_emas.append(cur_w_ema)
+        w_emas.append(cur_w_ema)
+        w_ema_by_date[s.snap_date] = cur_w_ema
 
     w_start = w_emas[0]
     w_end = w_emas[-1]
-    span_days = max(7, (weigh_snaps[-1].snap_date - weigh_snaps[0].snap_date).days)
+    span_days = raw_span_days
     delta_w = w_end - w_start
 
-    # Optional two-compartment Fat Mass / Lean Mass model with BIA anti-noise guardrail
-    bf_snaps = [s for s in sorted_snaps if s.body_fat_pct is not None and s.weight_kg is not None]
+    # Optional two-compartment Fat Mass / Lean Mass model with date alignment & BIA guardrail
+    bf_snaps = [
+        s for s in sorted_snaps if s.body_fat_pct is not None and s.weight_kg is not None
+    ]
     two_compartment_used = False
-    stored_kcal = delta_w * 7700.0
+    stored_kcal_per_day = (delta_w * 7700.0) / span_days
 
-    if len(bf_snaps) >= 4 and (bf_snaps[-1].snap_date - bf_snaps[0].snap_date).days >= 7:
-        if all(s.body_fat_ema_pct is not None for s in bf_snaps):
-            bf_emas = [
-                float(s.body_fat_ema_pct)
-                for s in bf_snaps
-                if s.body_fat_ema_pct is not None
-            ]
-        else:
-            bf_emas = []
+    if len(bf_snaps) >= 4:
+        bf_span_days = (bf_snaps[-1].snap_date - bf_snaps[0].snap_date).days
+        if bf_span_days >= 7:
+            bf_emas: list[float] = []
             cur_bf_ema: float | None = None
             for s in bf_snaps:
                 assert s.body_fat_pct is not None
-                cur_bf_ema = update_ema(cur_bf_ema, s.body_fat_pct, alpha=0.10)
+                if s.body_fat_ema_pct is not None:
+                    cur_bf_ema = float(s.body_fat_ema_pct)
+                else:
+                    cur_bf_ema = update_ema(cur_bf_ema, s.body_fat_pct, alpha=0.10)
                 bf_emas.append(cur_bf_ema)
 
-        bf_start = bf_emas[0]
-        bf_end = bf_emas[-1]
-        fm_start = w_start * (bf_start / 100.0)
-        lm_start = w_start - fm_start
-        fm_end = w_end * (bf_end / 100.0)
-        lm_end = w_end - fm_end
-        delta_fm = fm_end - fm_start
-        delta_lm = lm_end - lm_start
+            bf_start = bf_emas[0]
+            bf_end = bf_emas[-1]
+            assert bf_snaps[0].weight_kg is not None
+            assert bf_snaps[-1].weight_kg is not None
+            w_bf_start = w_ema_by_date.get(
+                bf_snaps[0].snap_date, float(bf_snaps[0].weight_kg)
+            )
+            w_bf_end = w_ema_by_date.get(
+                bf_snaps[-1].snap_date, float(bf_snaps[-1].weight_kg)
+            )
+            fm_start = w_bf_start * (bf_start / 100.0)
+            lm_start = w_bf_start - fm_start
+            fm_end = w_bf_end * (bf_end / 100.0)
+            lm_end = w_bf_end - fm_end
+            delta_fm = fm_end - fm_start
+            delta_lm = lm_end - lm_start
 
-        if abs(bf_end - bf_start) <= 2.5 and (abs(delta_fm) + abs(delta_lm)) <= max(
-            2.5, abs(delta_w) * 3.0
-        ):
-            stored_kcal = (delta_fm * 9400.0) + (delta_lm * 1800.0)
-            two_compartment_used = True
+            if abs(bf_end - bf_start) <= 2.5 and (abs(delta_fm) + abs(delta_lm)) <= max(
+                2.5, abs(w_bf_end - w_bf_start) * 3.0
+            ):
+                stored_kcal_per_day = (
+                    (delta_fm * 9400.0) + (delta_lm * 1800.0)
+                ) / bf_span_days
+                two_compartment_used = True
 
-    avg_intake = sum(kcal for _, kcal in logged_entries) / len(logged_entries)
-    raw_observed_tdee = avg_intake - (stored_kcal / span_days)
+    weigh_start_date = weigh_snaps[0].snap_date
+    weigh_end_date = weigh_snaps[-1].snap_date
+    aligned_intake_entries = [
+        (d, kcal)
+        for d, kcal in logged_entries
+        if weigh_start_date <= d <= weigh_end_date
+    ]
+    intake_sample = (
+        aligned_intake_entries
+        if len(aligned_intake_entries) >= 4
+        else logged_entries
+    )
+    avg_intake = sum(kcal for _, kcal in intake_sample) / len(intake_sample)
+    raw_observed_tdee = avg_intake - stored_kcal_per_day
     min_tdee = 0.85 * bmr_kcal
     max_tdee = 3.2 * bmr_kcal
     raw_observed_tdee = max(min_tdee, min(max_tdee, raw_observed_tdee))

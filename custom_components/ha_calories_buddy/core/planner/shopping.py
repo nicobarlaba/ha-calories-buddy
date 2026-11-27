@@ -16,7 +16,6 @@ from custom_components.ha_calories_buddy.core.models import (
     PlanItemStatus,
     PlannedIngredient,
     PreferenceEntry,
-    PreferenceStance,
     PreparationState,
     ShoppingDraft,
     ShoppingDraftItem,
@@ -191,8 +190,10 @@ def filter_deduplicated_items(
     existing_todo_summaries: list[str],
 ) -> tuple[list[ShoppingDraftItem], list[ShoppingDraftItem]]:
     """Split checked items into (to_add, skipped_duplicates) against active todo.* items."""
-    existing_norms = [
-        normalize_todo_base_name(s) for s in existing_todo_summaries if normalize_todo_base_name(s)
+    ext_parsed: list[tuple[str, set[str]]] = [
+        (norm, {tok for tok in norm.split() if len(tok) >= 4})
+        for s in existing_todo_summaries
+        if (norm := normalize_todo_base_name(s))
     ]
 
     def _is_duplicate(item: ShoppingDraftItem) -> bool:
@@ -200,12 +201,11 @@ def filter_deduplicated_items(
         if not target:
             return False
         target_tokens = {tok for tok in target.split() if len(tok) >= 4}
-        for ext in existing_norms:
+        for ext, ext_tokens in ext_parsed:
             if target == ext:
                 return True
             if target in ext or ext in target:
                 return True
-            ext_tokens = {tok for tok in ext.split() if len(tok) >= 4}
             if target_tokens and target_tokens == ext_tokens:
                 return True
         return False
@@ -277,10 +277,8 @@ class ShoppingListService:
         brand_entries: list[PreferenceEntry] = []
         seen_pref_keys: set[tuple[str, str]] = set()
         for p in seen_profiles:
-            ctx = await self._pref_engine.build_context(p, reference_date=start_date)
-            for entry in ctx.effective_entries:
-                if entry.stance != PreferenceStance.PREFERRED_BRAND:
-                    continue
+            preferred = await self._pref_engine.list_preferred_brands(p)
+            for entry in preferred:
                 k = (entry.target_type.lower(), normalize_text(entry.target_value))
                 if k not in seen_pref_keys:
                     seen_pref_keys.add(k)
@@ -288,13 +286,9 @@ class ShoppingListService:
 
         food_cache: dict[str, EffectiveFood | None] = {}
         name_cache: dict[str, EffectiveFood | None] = {}
-        primary_plan_id: str | None = None
-
-        active_plan = await self._plan_repo.get_active_plan(
+        primary_plan_id = await self._plan_repo.get_active_plan_id(
             primary_profile.person_id, reference_date=start_date
         )
-        if active_plan is not None:
-            primary_plan_id = active_plan.plan_id
 
         # Bucket key -> aggregation state dict
         buckets: dict[tuple[str, str], dict[str, Any]] = {}
@@ -305,6 +299,7 @@ class ShoppingListService:
                 start_date,
                 end_date,
                 status=PlanItemStatus.PLANNED,
+                include_recipe_json=False,
             )
             if not plan_pairs:
                 continue
@@ -322,13 +317,28 @@ class ShoppingListService:
             for d, day_meals in by_date_meals.items():
                 logged_slots_by_date[d] = extract_logged_slot_keys(day_meals)
 
+            uncovered_items: list[tuple[date, MealPlanItem, list[PlannedIngredient]]] = []
+            missing_food_ids: list[str] = []
             for plan_date, plan_item in plan_pairs:
                 if normalize_text(plan_item.meal_slot) in logged_slots_by_date.get(
                     plan_date, set()
                 ):
                     continue
-
                 ings = _parse_plan_ingredients(plan_item)
+                uncovered_items.append((plan_date, plan_item, ings))
+                for ing in ings:
+                    if ing.food_id and ing.food_id not in food_cache:
+                        missing_food_ids.append(ing.food_id)
+
+            if missing_food_ids:
+                unique_missing_ids = list(dict.fromkeys(missing_food_ids))
+                fetched_foods = await self._food_repo.get_effective_foods_by_ids(
+                    unique_missing_ids, person_id=profile.person_id
+                )
+                for fid in unique_missing_ids:
+                    food_cache[fid] = fetched_foods.get(fid)
+
+            for plan_date, plan_item, ings in uncovered_items:
                 for ing in ings:
                     food = await self._resolve_ingredient_food(
                         ing, profile.person_id, food_cache, name_cache

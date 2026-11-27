@@ -58,6 +58,21 @@ def build_trends_summary(
     running_w_ema: float | None = None
     running_bf_ema: float | None = None
 
+    pre_window_snaps = sorted(
+        (s for s in snapshots if s.snap_date < start_date),
+        key=lambda s: s.snap_date,
+    )
+    for pre in pre_window_snaps:
+        if pre.weight_ema_kg is not None:
+            running_w_ema = round(pre.weight_ema_kg, 2)
+        elif pre.weight_kg is not None:
+            running_w_ema = update_ema(running_w_ema, pre.weight_kg, alpha=0.12)
+
+        if pre.body_fat_ema_pct is not None:
+            running_bf_ema = round(pre.body_fat_ema_pct, 2)
+        elif pre.body_fat_pct is not None:
+            running_bf_ema = update_ema(running_bf_ema, pre.body_fat_pct, alpha=0.10)
+
     for offset in range(norm_days):
         cur_date = start_date + timedelta(days=offset)
         snap = snap_by_date.get(cur_date)
@@ -95,8 +110,6 @@ def build_trends_summary(
         is_logged = bool(macros is not None and macros.kcal > 0.0)
         if snap is not None and snap.target_kcal is not None:
             kcal_target: float | None = round(snap.target_kcal, 1)
-        elif cur_date == today:
-            kcal_target = round(current_targets.target_kcal, 1)
         else:
             kcal_target = round(current_targets.target_kcal, 1)
 

@@ -280,14 +280,15 @@ def _gram_bounds(
     is_main_meal = target is not None and target.kcal >= 450.0
 
     if role == IngredientRole.CONDIMENT_FIXED:
-        return max(1.0, base * 0.8), max(2.0, base * 1.2)
-    if role == IngredientRole.PRODUCE_FIXED:
-        return max(15.0, base * 0.7), min(400.0, max(base * 1.4, base + 30.0))
-    if role == IngredientRole.FAT_ANCHOR:
+        lo, hi = max(1.0, base * 0.8), max(2.0, base * 1.2)
+    elif role == IngredientRole.PRODUCE_FIXED:
+        lo, hi = max(15.0, base * 0.7), min(400.0, max(base * 1.4, base + 30.0))
+    elif role == IngredientRole.FAT_ANCHOR:
         if cat == "oil":
-            return max(2.0, min(base, 5.0)), min(25.0, max(base * 2.0, 20.0))
-        return max(5.0, base * 0.4), min(60.0, max(base * 2.0, 40.0))
-    if role == IngredientRole.CARB_ANCHOR:
+            lo, hi = max(2.0, min(base, 5.0)), min(25.0, max(base * 2.0, 20.0))
+        else:
+            lo, hi = max(5.0, base * 0.4), min(60.0, max(base * 2.0, 40.0))
+    elif role == IngredientRole.CARB_ANCHOR:
         if item.preparation_state == PreparationState.RAW and cat in {
             "rice",
             "pasta",
@@ -300,14 +301,20 @@ def _gram_bounds(
                 if is_main_meal and cat in {"rice", "pasta", "grains", "oats"}
                 else max(20.0, base * 0.45)
             )
-            return min_raw, min(180.0, max(base * 2.0, 140.0))
-        return max(30.0, base * 0.45), min(400.0, max(base * 2.0, 280.0))
+            lo, hi = min_raw, min(180.0, max(base * 2.0, 140.0))
+        else:
+            lo, hi = max(30.0, base * 0.45), min(400.0, max(base * 2.0, 280.0))
     # PROTEIN_ANCHOR
-    if cat in {"poultry", "red_meat", "fish"}:
+    elif cat in {"poultry", "red_meat", "fish"}:
         if is_main_meal and target is not None and target.protein_g >= 25.0:
-            return max(90.0, base * 0.55), min(360.0, max(base * 2.2, 280.0))
-        return max(50.0, base * 0.5), min(320.0, max(base * 2.0, 260.0))
-    return max(30.0, base * 0.5), min(350.0, max(base * 2.0, 280.0))
+            lo, hi = max(90.0, base * 0.55), min(360.0, max(base * 2.2, 280.0))
+        else:
+            lo, hi = max(50.0, base * 0.5), min(320.0, max(base * 2.0, 260.0))
+    else:
+        lo, hi = max(30.0, base * 0.5), min(350.0, max(base * 2.0, 280.0))
+
+    lo = min(lo, hi)
+    return lo, hi
 
 
 def _per_gram_macros(item: ScalableIngredientInput) -> Macros:
@@ -355,19 +362,6 @@ def _round_kitchen_grams(grams: float, role: IngredientRole) -> float:
     return float(max(5, round(grams / 5.0) * 5))
 
 
-def _macros_loss(actual: Macros, target: Macros) -> float:
-    tk = max(target.kcal, 100.0)
-    tp = max(target.protein_g, 10.0)
-    tc = max(target.carbs_g, 10.0)
-    tf = max(target.fat_g, 5.0)
-    return (
-        3.0 * ((actual.kcal - target.kcal) / tk) ** 2
-        + 2.5 * ((actual.protein_g - target.protein_g) / tp) ** 2
-        + 1.5 * ((actual.carbs_g - target.carbs_g) / tc) ** 2
-        + 1.5 * ((actual.fat_g - target.fat_g) / tf) ** 2
-    )
-
-
 def scale_meal_ingredients(
     ingredients: list[ScalableIngredientInput],
     target: Macros,
@@ -388,12 +382,11 @@ def scale_meal_ingredients(
         _per_gram_macros(it) for it in ingredients
     ]
 
-    def current_total() -> Macros:
-        kcal = sum(per_gram[i].kcal * quantities[i] for i in range(len(ingredients)))
-        p = sum(per_gram[i].protein_g * quantities[i] for i in range(len(ingredients)))
-        c = sum(per_gram[i].carbs_g * quantities[i] for i in range(len(ingredients)))
-        f = sum(per_gram[i].fat_g * quantities[i] for i in range(len(ingredients)))
-        return Macros(kcal=kcal, protein_g=p, carbs_g=c, fat_g=f, fiber_g=None)
+    # Running scalar macro totals maintained in O(1) across coordinate-descent steps
+    tot_k = sum(per_gram[i].kcal * quantities[i] for i in range(len(ingredients)))
+    tot_p = sum(per_gram[i].protein_g * quantities[i] for i in range(len(ingredients)))
+    tot_c = sum(per_gram[i].carbs_g * quantities[i] for i in range(len(ingredients)))
+    tot_f = sum(per_gram[i].fat_g * quantities[i] for i in range(len(ingredients)))
 
     # Analytical weighted coordinate-descent updates
     tk = max(target.kcal, 100.0)
@@ -428,11 +421,11 @@ def scale_meal_ingredients(
             )
             if denom <= 1e-12:
                 continue
-            tot = current_total()
-            rest_k = tot.kcal - pg.kcal * quantities[i]
-            rest_p = tot.protein_g - pg.protein_g * quantities[i]
-            rest_c = tot.carbs_g - pg.carbs_g * quantities[i]
-            rest_f = tot.fat_g - pg.fat_g * quantities[i]
+            old_q = quantities[i]
+            rest_k = tot_k - pg.kcal * old_q
+            rest_p = tot_p - pg.protein_g * old_q
+            rest_c = tot_c - pg.carbs_g * old_q
+            rest_f = tot_f - pg.fat_g * old_q
 
             num = (
                 wk * pg.kcal * (target.kcal - rest_k)
@@ -442,8 +435,13 @@ def scale_meal_ingredients(
             )
             lo, hi = bounds[i]
             new_q = max(lo, min(hi, num / denom))
-            if abs(new_q - quantities[i]) > 0.05:
+            if abs(new_q - old_q) > 0.05:
+                dq = new_q - old_q
                 quantities[i] = new_q
+                tot_k += pg.kcal * dq
+                tot_p += pg.protein_g * dq
+                tot_c += pg.carbs_g * dq
+                tot_f += pg.fat_g * dq
                 changed = True
         if not changed:
             break
