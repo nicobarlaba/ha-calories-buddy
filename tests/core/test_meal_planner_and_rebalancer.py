@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -40,11 +40,16 @@ from custom_components.ha_calories_buddy.core.models import (
     Macros,
     MealLog,
     MealLogItem,
+    MealPlan,
+    MealPlanDay,
+    MealPlanItem,
     MealSlotConfig,
     MealStatus,
+    MealSuggestion,
     PersonProfile,
     PlanGenerationOptions,
     PlanItemStatus,
+    PlannedIngredient,
     PreparationState,
     Sex,
     TargetMode,
@@ -1460,3 +1465,502 @@ async def test_rebalancer_batch_persistence_single_meal_query_and_shared_resolve
         assert len(resolve_calls) == len(set(resolve_calls))
     finally:
         await client._session.close()
+
+
+async def test_rebalancer_reversible_base_grams_and_legacy_backfill(
+    ctx: dict[str, Any],
+) -> None:
+    """Verify scale-down -> delete extra meal -> scale-back-up restores exact grams/macros."""
+    profile: PersonProfile = ctx["profile"]
+    plan_repo: MealPlanRepository = ctx["plan_repo"]
+    meal_repo: MealRepository = ctx["meal_repo"]
+    resolver: FoodResolver = ctx["resolver"]
+    today = date(2026, 6, 15)
+    daily_targets = TargetResult(
+        target_kcal=2200.0,
+        protein_g=150.0,
+        carbs_g=240.0,
+        fat_g=70.0,
+        fiber_g=31.0,
+        mode=TargetMode.PHYSIOLOGY,
+    )
+
+    client = ScriptedLLMClient([_safe_day_skeletons().model_dump_json()])
+    try:
+        planner = MealPlannerService(
+            plan_repo=plan_repo,
+            meal_repo=meal_repo,
+            preference_engine=ctx["pref_engine"],
+            resolver=resolver,
+            llm_client_getter=lambda _p: client,
+        )
+        rebalancer = MealRebalancerService(
+            plan_repo=plan_repo,
+            meal_repo=meal_repo,
+            resolver=resolver,
+            planner_service=planner,
+        )
+
+        plan = await planner.generate_meal_plan(
+            profile,
+            start_date=today,
+            daily_targets=daily_targets,
+            options=PlanGenerationOptions(num_days=1),
+            reference_today=today,
+        )
+
+        # Initial generation stores base_grams == grams on every ingredient
+        day0 = plan.days[0]
+        for item in day0.items:
+            parsed = [
+                PlannedIngredient.model_validate(raw)
+                for raw in json.loads(item.ingredients_json)
+            ]
+            assert parsed
+            assert all(ing.base_grams == ing.grams for ing in parsed)
+
+        # Promote Colazione -> Pranzo, Spuntino, Cena remain
+        col_item = next(it for it in day0.items if it.meal_slot == "Colazione")
+        await planner.promote_plan_meal(profile, col_item.plan_item_id)
+
+        # Baseline rebalance establishes reference state
+        base_res = await rebalancer.rebalance_intraday(
+            profile,
+            target_date=today,
+            daily_targets=daily_targets,
+            allow_llm_swap=False,
+        )
+        assert base_res.mode == "intraday_rescale"
+        assert [it.meal_slot for it in base_res.updated_items] == [
+            "Pranzo",
+            "Spuntino",
+            "Cena",
+        ]
+        baseline_snapshot = {
+            it.meal_slot: (
+                it.macros.kcal,
+                [
+                    (raw["name"], raw["grams"], raw["base_grams"])
+                    for raw in json.loads(it.ingredients_json)
+                ],
+            )
+            for it in base_res.updated_items
+        }
+        baseline_total_kcal = sum(it.macros.kcal for it in base_res.updated_items)
+
+        # Log an accidental 550 kcal extra item on Colazione -> remaining meals scale DOWN
+        await meal_repo.create_meal_log(
+            MealLog(
+                log_id="accidental_extra",
+                person_id=profile.person_id,
+                log_date=today,
+                meal_slot="Colazione",
+                status=MealStatus.CONFIRMED,
+                total_macros=Macros(
+                    kcal=550.0, protein_g=20.0, carbs_g=60.0, fat_g=25.0, fiber_g=4.0
+                ),
+                items=[],
+            )
+        )
+        down_res1 = await rebalancer.rebalance_intraday(
+            profile,
+            target_date=today,
+            daily_targets=daily_targets,
+            allow_llm_swap=False,
+        )
+        assert down_res1.mode == "intraday_rescale"
+        down_total_kcal = sum(it.macros.kcal for it in down_res1.updated_items)
+        assert down_total_kcal < baseline_total_kcal - 200.0
+        for it in down_res1.updated_items:
+            orig_bases = [b for _, _, b in baseline_snapshot[it.meal_slot][1]]
+            cur_bases = [raw["base_grams"] for raw in json.loads(it.ingredients_json)]
+            assert cur_bases == orig_bases
+
+        # Re-running rebalance with identical logs is strictly idempotent (zero drift)
+        down_res2 = await rebalancer.rebalance_intraday(
+            profile,
+            target_date=today,
+            daily_targets=daily_targets,
+            allow_llm_swap=False,
+        )
+        assert [it.macros.kcal for it in down_res2.updated_items] == [
+            it.macros.kcal for it in down_res1.updated_items
+        ]
+        assert [it.ingredients_json for it in down_res2.updated_items] == [
+            it.ingredients_json for it in down_res1.updated_items
+        ]
+
+        # Delete the accidental extra meal -> remaining meals scale cleanly BACK UP
+        await meal_repo.soft_delete_meal(profile.person_id, "accidental_extra")
+        restored_res = await rebalancer.rebalance_intraday(
+            profile,
+            target_date=today,
+            daily_targets=daily_targets,
+            allow_llm_swap=False,
+        )
+        assert restored_res.mode == "intraday_rescale"
+        for it in restored_res.updated_items:
+            restored_state = (
+                it.macros.kcal,
+                [
+                    (raw["name"], raw["grams"], raw["base_grams"])
+                    for raw in json.loads(it.ingredients_json)
+                ],
+            )
+            assert restored_state == baseline_snapshot[it.meal_slot]
+
+        # Legacy row with base_grams=None self-initializes on first rebalance and stays reversible
+        legacy_day = await plan_repo.get_plan_day(profile.person_id, today)
+        assert legacy_day is not None
+        stripped_items: list[MealPlanItem] = []
+        for it in legacy_day.items:
+            if it.status != PlanItemStatus.PLANNED:
+                continue
+            raw_ings = json.loads(it.ingredients_json)
+            for raw in raw_ings:
+                raw["base_grams"] = None
+            stripped_items.append(
+                it.model_copy(update={"ingredients_json": json.dumps(raw_ings)})
+            )
+        await plan_repo.replace_plan_items_batch(stripped_items)
+
+        await meal_repo.create_meal_log(
+            MealLog(
+                log_id="accidental_extra_legacy",
+                person_id=profile.person_id,
+                log_date=today,
+                meal_slot="Colazione",
+                status=MealStatus.CONFIRMED,
+                total_macros=Macros(
+                    kcal=500.0, protein_g=15.0, carbs_g=55.0, fat_g=22.0, fiber_g=3.0
+                ),
+                items=[],
+            )
+        )
+        legacy_down = await rebalancer.rebalance_intraday(
+            profile,
+            target_date=today,
+            daily_targets=daily_targets,
+            allow_llm_swap=False,
+        )
+        for it in legacy_down.updated_items:
+            assert all(
+                raw["base_grams"] is not None
+                for raw in json.loads(it.ingredients_json)
+            )
+
+        await meal_repo.soft_delete_meal(profile.person_id, "accidental_extra_legacy")
+        legacy_restored = await rebalancer.rebalance_intraday(
+            profile,
+            target_date=today,
+            daily_targets=daily_targets,
+            allow_llm_swap=False,
+        )
+        for it in legacy_restored.updated_items:
+            restored_ings = [
+                (raw["name"], raw["grams"], raw["base_grams"])
+                for raw in json.loads(it.ingredients_json)
+            ]
+            expected_kcal, expected_ings = baseline_snapshot[it.meal_slot]
+            # Legacy self-initialization anchored base_grams to the pre-rebalance grams
+            assert [b for _, _, b in restored_ings] == [
+                g for _, g, _ in expected_ings
+            ]
+            assert it.macros.kcal == pytest.approx(expected_kcal, abs=10.0)
+        assert sum(it.macros.kcal for it in legacy_restored.updated_items) == pytest.approx(
+            baseline_total_kcal, abs=10.0
+        )
+    finally:
+        await client._session.close()
+
+
+async def test_rebalancer_expired_slot_exclusion_and_budget_reached_mode(
+    ctx: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Rule 1/2/3 slot expiry exclusion and budget_reached (<100 kcal / <=5%) with 0 DB writes."""
+    profile: PersonProfile = ctx["profile"]
+    plan_repo: MealPlanRepository = ctx["plan_repo"]
+    meal_repo: MealRepository = ctx["meal_repo"]
+    resolver: FoodResolver = ctx["resolver"]
+    today = date(2026, 6, 16)
+    daily_targets = TargetResult(
+        target_kcal=2200.0,
+        protein_g=150.0,
+        carbs_g=240.0,
+        fat_g=70.0,
+        fiber_g=31.0,
+        mode=TargetMode.PHYSIOLOGY,
+    )
+
+    client = ScriptedLLMClient([_safe_day_skeletons().model_dump_json()])
+    try:
+        planner = MealPlannerService(
+            plan_repo=plan_repo,
+            meal_repo=meal_repo,
+            preference_engine=ctx["pref_engine"],
+            resolver=resolver,
+            llm_client_getter=lambda _p: client,
+        )
+        rebalancer = MealRebalancerService(
+            plan_repo=plan_repo,
+            meal_repo=meal_repo,
+            resolver=resolver,
+            planner_service=planner,
+        )
+
+        await planner.generate_meal_plan(
+            profile,
+            start_date=today,
+            daily_targets=daily_targets,
+            options=PlanGenerationOptions(num_days=1),
+            reference_today=today,
+        )
+
+        # 1. Rule 1: Logging Pranzo while Colazione is unlogged expires Colazione even with now_time=None
+        await meal_repo.create_meal_log(
+            MealLog(
+                log_id="lunch_only",
+                person_id=profile.person_id,
+                log_date=today,
+                meal_slot="Pranzo",
+                status=MealStatus.CONFIRMED,
+                total_macros=Macros(kcal=750.0, protein_g=50.0, carbs_g=85.0, fat_g=22.0, fiber_g=9.0),
+                items=[],
+            )
+        )
+        res_rule1 = await rebalancer.rebalance_intraday(
+            profile,
+            target_date=today,
+            daily_targets=daily_targets,
+            allow_llm_swap=False,
+            now_time=None,
+        )
+        assert res_rule1.mode == "intraday_rescale"
+        assert [it.meal_slot for it in res_rule1.updated_items] == ["Spuntino", "Cena"]
+
+        # 2. Rule 2 & Rule 3: At 23:55 with profile.meal_slots=[] fallback, Spuntino expires while Cena stays active
+        empty_slots_profile = profile.model_copy(update={"meal_slots": []})
+        res_late = await rebalancer.rebalance_intraday(
+            empty_slots_profile,
+            target_date=today,
+            daily_targets=daily_targets,
+            allow_llm_swap=False,
+            now_time=time(23, 55),
+        )
+        assert res_late.mode == "intraday_rescale"
+        assert [it.meal_slot for it in res_late.updated_items] == ["Cena"]
+
+        # Snapshot DB state before testing budget_reached (must remain 100% untouched!)
+        before_day = await plan_repo.get_plan_day(profile.person_id, today)
+        assert before_day is not None
+        before_items = [it.model_dump(mode="json") for it in before_day.items]
+
+        batch_writes = 0
+        orig_batch = plan_repo.replace_plan_items_batch
+
+        async def _spy_batch(items: Any) -> None:
+            nonlocal batch_writes
+            batch_writes += 1
+            await orig_batch(items)
+
+        monkeypatch.setattr(plan_repo, "replace_plan_items_batch", _spy_batch)
+
+        # 3a. Budget reached via <= 5% threshold when >= 100 kcal (2600 target -> 5% = 130; 120 kcal left)
+        await meal_repo.create_meal_log(
+            MealLog(
+                log_id="big_feast",
+                person_id=profile.person_id,
+                log_date=today,
+                meal_slot="Spuntino",
+                status=MealStatus.CONFIRMED,
+                total_macros=Macros(kcal=1730.0, protein_g=90.0, carbs_g=160.0, fat_g=60.0, fiber_g=10.0),
+                items=[],
+            )
+        )
+        # Total consumed = 750 + 1730 = 2480 kcal -> 120 kcal remaining on 2600 kcal target (<= 5% = 130)
+        high_target = daily_targets.model_copy(update={"target_kcal": 2600.0})
+        res_pct = await rebalancer.rebalance_intraday(
+            profile,
+            target_date=today,
+            daily_targets=high_target,
+            allow_llm_swap=True,
+        )
+        assert res_pct.mode == "budget_reached"
+        assert res_pct.updated_items == []
+        assert res_pct.updated_days == []
+        assert res_pct.safety_warnings == ["over_budget_suggest_multiday"]
+        assert "120" in res_pct.summary_message
+        assert batch_writes == 0
+
+        # 3b. Budget reached via < 100 kcal threshold even when > 5% (1600 target -> 5% = 80; 90 kcal left)
+        await meal_repo.soft_delete_meal(profile.person_id, "big_feast")
+        await meal_repo.create_meal_log(
+            MealLog(
+                log_id="medium_feast",
+                person_id=profile.person_id,
+                log_date=today,
+                meal_slot="Spuntino",
+                status=MealStatus.CONFIRMED,
+                total_macros=Macros(kcal=760.0, protein_g=40.0, carbs_g=70.0, fat_g=25.0, fiber_g=5.0),
+                items=[],
+            )
+        )
+        # Total consumed = 750 + 760 = 1510 kcal -> 90 kcal remaining on 1600 kcal target (> 5%=80, < 100)
+        low_target = daily_targets.model_copy(update={"target_kcal": 1600.0})
+        res_abs = await rebalancer.rebalance_intraday(
+            profile,
+            target_date=today,
+            daily_targets=low_target,
+            allow_llm_swap=True,
+        )
+        assert res_abs.mode == "budget_reached"
+        assert res_abs.updated_items == []
+        assert res_abs.safety_warnings == ["over_budget_suggest_multiday"]
+        assert "90" in res_abs.summary_message
+        assert batch_writes == 0
+
+        # 3c. Negative remaining (over budget) clamps summary kcal at 0 and writes nothing
+        over_target = daily_targets.model_copy(update={"target_kcal": 1400.0})
+        res_over = await rebalancer.rebalance_intraday(
+            profile,
+            target_date=today,
+            daily_targets=over_target,
+            allow_llm_swap=True,
+        )
+        assert res_over.mode == "budget_reached"
+        assert res_over.remaining_before.kcal == 0.0
+        assert "0" in res_over.summary_message
+        assert batch_writes == 0
+
+        after_day = await plan_repo.get_plan_day(profile.person_id, today)
+        assert after_day is not None
+        assert [it.model_dump(mode="json") for it in after_day.items] == before_items
+    finally:
+        await client._session.close()
+
+
+async def test_planner_promotion_preserves_scaled_sugars_g(
+    ctx: dict[str, Any],
+) -> None:
+    """Verify promote_plan_meal and log_suggestion_as_meal scale and persist sugars_g accurately."""
+    profile: PersonProfile = ctx["profile"]
+    plan_repo: MealPlanRepository = ctx["plan_repo"]
+    meal_repo: MealRepository = ctx["meal_repo"]
+    today = date(2026, 6, 17)
+
+    planner = MealPlannerService(
+        plan_repo=plan_repo,
+        meal_repo=meal_repo,
+        preference_engine=ctx["pref_engine"],
+        resolver=ctx["resolver"],
+        llm_client_getter=lambda _p: None,
+    )
+
+    ingredients = [
+        PlannedIngredient(
+            food_id="seed_banana",
+            name="Banana",
+            grams=100.0,
+            base_grams=100.0,
+            preparation_state=PreparationState.READY_TO_EAT,
+            role=IngredientRole.PRODUCE_FIXED,
+            macros=Macros(
+                kcal=89.0, protein_g=1.1, carbs_g=22.8, fat_g=0.3, fiber_g=2.6, sugars_g=12.2
+            ),
+        ),
+        PlannedIngredient(
+            food_id="seed_chicken_breast_raw",
+            name="Petto di pollo",
+            grams=150.0,
+            base_grams=150.0,
+            preparation_state=PreparationState.RAW,
+            role=IngredientRole.PROTEIN_ANCHOR,
+            macros=Macros(
+                kcal=165.0, protein_g=34.7, carbs_g=0.0, fat_g=2.9, fiber_g=0.0, sugars_g=0.0
+            ),
+        ),
+        PlannedIngredient(
+            food_id=None,
+            name="Legacy Oil",
+            grams=10.0,
+            base_grams=10.0,
+            preparation_state=PreparationState.READY_TO_EAT,
+            role=IngredientRole.FAT_ANCHOR,
+            macros=Macros(
+                kcal=88.4, protein_g=0.0, carbs_g=0.0, fat_g=9.8, fiber_g=None, sugars_g=None
+            ),
+        ),
+    ]
+
+    # 1. promote_plan_meal scales sugars_g by actual_scale=1.5 and persists to SQLite
+    plan_item = MealPlanItem(
+        plan_item_id="pitem_sugar_test",
+        plan_day_id="pday_sugar_test",
+        meal_slot="Spuntino",
+        title="Banana e Pollo",
+        ingredients_json=json.dumps([ing.model_dump(mode="json") for ing in ingredients]),
+        macros=Macros(
+            kcal=342.4, protein_g=35.8, carbs_g=22.8, fat_g=13.0, fiber_g=2.6, sugars_g=12.2
+        ),
+    )
+
+    await plan_repo.save_plan(
+        MealPlan(
+            plan_id="plan_sugar_test",
+            person_id=profile.person_id,
+            start_date=today,
+            end_date=today,
+            days=[
+                MealPlanDay(
+                    plan_day_id="pday_sugar_test",
+                    plan_id="plan_sugar_test",
+                    plan_date=today,
+                    target_macros=Macros(
+                        kcal=2000.0, protein_g=140.0, carbs_g=220.0, fat_g=65.0, fiber_g=28.0
+                    ),
+                    items=[plan_item],
+                )
+            ],
+        )
+    )
+
+    promoted = await planner.promote_plan_meal(
+        profile, "pitem_sugar_test", actual_scale=1.5
+    )
+    assert promoted.total_macros.sugars_g == pytest.approx(18.3, abs=0.1)
+    by_name = {i.display_name: i for i in promoted.items}
+    assert by_name["Banana"].macros.sugars_g == pytest.approx(18.3, abs=0.1)
+    assert by_name["Petto di pollo"].macros.sugars_g == 0.0
+    assert by_name["Legacy Oil"].macros.sugars_g is None
+
+    reloaded = await meal_repo.get_meal_log(promoted.log_id)
+    assert reloaded is not None
+    assert reloaded.total_macros.sugars_g == pytest.approx(18.3, abs=0.1)
+
+    # 2. log_suggestion_as_meal scales sugars_g by actual_scale=0.5 and preserves None when all untracked
+    suggestion = MealSuggestion(
+        title="Banana Snack",
+        meal_slot="Spuntino",
+        ingredients=ingredients,
+        macros=Macros(
+            kcal=342.4, protein_g=35.8, carbs_g=22.8, fat_g=13.0, fiber_g=2.6, sugars_g=12.2
+        ),
+    )
+    logged_sugg = await planner.log_suggestion_as_meal(
+        profile, suggestion, log_date=today, actual_scale=0.5
+    )
+    assert logged_sugg.total_macros.sugars_g == pytest.approx(6.1, abs=0.1)
+    assert next(i for i in logged_sugg.items if i.display_name == "Banana").macros.sugars_g == pytest.approx(6.1, abs=0.1)
+    assert next(i for i in logged_sugg.items if i.display_name == "Legacy Oil").macros.sugars_g is None
+
+    untracked_sugg = MealSuggestion(
+        title="Untracked Oil",
+        meal_slot="Cena",
+        ingredients=[ingredients[2]],
+        macros=ingredients[2].macros,
+    )
+    logged_untracked = await planner.log_suggestion_as_meal(
+        profile, untracked_sugg, log_date=today, actual_scale=1.0
+    )
+    assert logged_untracked.total_macros.sugars_g is None

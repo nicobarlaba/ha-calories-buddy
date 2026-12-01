@@ -64,6 +64,11 @@ class MealPromotionService:
                     if ing.macros.fiber_g is not None
                     else None
                 ),
+                sugars_g=(
+                    round(ing.macros.sugars_g * scale, 1)
+                    if ing.macros.sugars_g is not None
+                    else None
+                ),
             )
             log_items.append(
                 MealLogItem(

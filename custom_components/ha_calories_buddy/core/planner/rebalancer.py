@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 
 from custom_components.ha_calories_buddy.core.i18n import format_message
 from custom_components.ha_calories_buddy.core.llm.base import LLMError
@@ -22,7 +22,14 @@ from custom_components.ha_calories_buddy.core.models import (
     RecipeDetail,
     Sex,
 )
+from custom_components.ha_calories_buddy.core.nutrition.calculator import (
+    compute_macros_for_grams,
+    sum_macros,
+)
 from custom_components.ha_calories_buddy.core.nutrition.resolver import FoodResolver
+from custom_components.ha_calories_buddy.core.nutrition.yield_factors import (
+    convert_to_reference_grams,
+)
 from custom_components.ha_calories_buddy.core.physiology.targets import (
     TargetResult,
     default_fiber_target_g,
@@ -35,7 +42,9 @@ from custom_components.ha_calories_buddy.core.planner.meal_planner import (
     MealPlannerService,
 )
 from custom_components.ha_calories_buddy.core.planner.slot_resolver import (
+    default_slots_for_language,
     extract_logged_slot_keys,
+    is_slot_expired_for_today,
 )
 from custom_components.ha_calories_buddy.core.storage.meal_repo import (
     MealRepository,
@@ -76,6 +85,7 @@ class MealRebalancerService:
         target_date: date,
         daily_targets: TargetResult,
         allow_llm_swap: bool = True,
+        now_time: time | None = None,
     ) -> RebalanceResult:
         """Recalibrate remaining planned meals on target_date to close the daily macro gap."""
         logged_meals = await self._meal_repo.list_meals_for_date(
@@ -91,6 +101,9 @@ class MealRebalancerService:
             fiber_g=max(0.0, daily_targets.fiber_g - (consumed.fiber_g or 0.0)),
         )
         logged_slots = extract_logged_slot_keys(logged_meals)
+        configured_slots = profile.meal_slots or default_slots_for_language(
+            profile.language
+        )
 
         plan_day = await self._plan_repo.get_plan_day(profile.person_id, target_date)
         remaining_items = (
@@ -99,6 +112,12 @@ class MealRebalancerService:
                 for it in plan_day.items
                 if it.status == PlanItemStatus.PLANNED
                 and normalize_text(it.meal_slot) not in logged_slots
+                and not is_slot_expired_for_today(
+                    it.meal_slot,
+                    configured_slots,
+                    now_time=now_time,
+                    logged_slot_keys=logged_slots,
+                )
             ]
             if plan_day is not None
             else []
@@ -115,8 +134,33 @@ class MealRebalancerService:
                 ),
             )
 
-        warnings: list[str] = []
         raw_remaining_kcal = daily_targets.target_kcal - consumed.kcal
+        if raw_remaining_kcal < 100.0 or (
+            daily_targets.target_kcal > 0.0
+            and raw_remaining_kcal <= 0.05 * daily_targets.target_kcal
+        ):
+            log_event(
+                _LOGGER,
+                logging.INFO,
+                "meal_plan_rebalance_budget_reached",
+                person_id=profile.person_id,
+                remaining_kcal=round(max(0.0, raw_remaining_kcal)),
+            )
+            return RebalanceResult(
+                mode="budget_reached",
+                updated_items=[],
+                updated_days=[],
+                remaining_before=remaining_budget,
+                remaining_after=remaining_budget,
+                safety_warnings=["over_budget_suggest_multiday"],
+                summary_message=format_message(
+                    profile.language,
+                    "rebalance_budget_reached",
+                    kcal=round(max(0.0, raw_remaining_kcal)),
+                ),
+            )
+
+        warnings: list[str] = []
         if raw_remaining_kcal < 250.0:
             warnings.append("over_budget_suggest_multiday")
 
@@ -138,16 +182,22 @@ class MealRebalancerService:
         ):
             try:
                 swapped: list[MealPlanItem] = []
-                total_weight = sum(max(it.macros.kcal, 100.0) for it in remaining_items)
-                for it in remaining_items:
-                    share = max(it.macros.kcal, 100.0) / total_weight
-                    slot_target = Macros(
-                        kcal=max(120.0, remaining_budget.kcal * share),
-                        protein_g=max(5.0, remaining_budget.protein_g * share),
-                        carbs_g=max(0.0, remaining_budget.carbs_g * share),
-                        fat_g=max(2.0, remaining_budget.fat_g * share),
-                        fiber_g=(remaining_budget.fiber_g or 0.0) * share,
+                anchor_macros = [
+                    self._compute_item_anchor_macros(
+                        it, self._parse_ingredients(it), resolve_cache
                     )
+                    for it in remaining_items
+                ]
+                slot_targets = self._allocate_anchored_slot_budgets(
+                    anchor_macros,
+                    remaining_budget,
+                    min_kcal=120.0,
+                    min_protein=5.0,
+                    min_fat=2.0,
+                )
+                for it, slot_target in zip(
+                    remaining_items, slot_targets, strict=True
+                ):
                     updated_it = await self._planner.swap_plan_meal(
                         profile,
                         it.plan_item_id,
@@ -287,14 +337,12 @@ class MealRebalancerService:
         resolve_cache: RebalanceResolveCache | None = None,
     ) -> tuple[list[MealPlanItem], bool]:
         cache = resolve_cache if resolve_cache is not None else {}
-        total_weight = sum(max(it.macros.kcal, 100.0) for it in items)
 
         parsed_by_item: list[list[PlannedIngredient]] = []
         uncached: dict[RebalanceResolveKey, PlannedIngredient] = {}
 
         for it in items:
-            raw_ings = json.loads(it.ingredients_json or "[]")
-            ings = [PlannedIngredient.model_validate(raw) for raw in raw_ings]
+            ings = self._parse_ingredients(it)
             parsed_by_item.append(ings)
             for ing in ings:
                 key = self._ingredient_cache_key(ing)
@@ -322,24 +370,32 @@ class MealRebalancerService:
             for key, food in zip(keys, resolved_batch, strict=True):
                 cache[key] = food
 
+        anchor_macros = [
+            self._compute_item_anchor_macros(it, ings, cache)
+            for it, ings in zip(items, parsed_by_item, strict=True)
+        ]
+        slot_budgets = self._allocate_anchored_slot_budgets(
+            anchor_macros,
+            remaining_budget,
+            min_kcal=80.0,
+            min_protein=2.0,
+            min_fat=1.0,
+        )
+
         skeletons: list[tuple[str, list[ScalableIngredientInput], Macros]] = []
-        for it, ings in zip(items, parsed_by_item, strict=True):
-            share = max(it.macros.kcal, 100.0) / total_weight
-            slot_budget = Macros(
-                kcal=max(80.0, remaining_budget.kcal * share),
-                protein_g=max(2.0, remaining_budget.protein_g * share),
-                carbs_g=max(0.0, remaining_budget.carbs_g * share),
-                fat_g=max(1.0, remaining_budget.fat_g * share),
-                fiber_g=(remaining_budget.fiber_g or 0.0) * share,
-            )
+        for it, ings, slot_budget in zip(
+            items, parsed_by_item, slot_budgets, strict=True
+        ):
             scalable = [
                 ScalableIngredientInput(
                     name=ing.name,
                     food=cache.get(self._ingredient_cache_key(ing)),
-                    proposed_grams=ing.grams,
+                    proposed_grams=(anchor_g := self._anchor_grams(ing)),
                     preparation_state=ing.preparation_state,
                     role=ing.role,
                     brand=ing.brand,
+                    course=ing.course,
+                    base_grams=anchor_g,
                 )
                 for ing in ings
             ]
@@ -371,6 +427,104 @@ class MealRebalancerService:
                 )
             )
         return result, day_warn
+
+    @staticmethod
+    def _parse_ingredients(item: MealPlanItem) -> list[PlannedIngredient]:
+        raw_ings = json.loads(item.ingredients_json or "[]")
+        return [PlannedIngredient.model_validate(raw) for raw in raw_ings]
+
+    @staticmethod
+    def _anchor_grams(ing: PlannedIngredient) -> float:
+        """Return immutable baseline grams for reversible scaling."""
+        return (
+            ing.base_grams
+            if ing.base_grams is not None and ing.base_grams > 0.0
+            else ing.grams
+        )
+
+    @classmethod
+    def _compute_item_anchor_macros(
+        cls,
+        item: MealPlanItem,
+        ingredients: list[PlannedIngredient],
+        cache: RebalanceResolveCache,
+    ) -> Macros:
+        """Compute baseline meal macros anchored to each ingredient's base_grams."""
+        if not ingredients:
+            return item.macros
+        ing_macros: list[Macros] = []
+        for ing in ingredients:
+            anchor_g = cls._anchor_grams(ing)
+            food = cache.get(cls._ingredient_cache_key(ing))
+            if food is not None:
+                eff_state = ing.preparation_state
+                if eff_state == PreparationState.UNSPECIFIED:
+                    eff_state = food.preparation_state
+                ref_grams = convert_to_reference_grams(
+                    input_grams=anchor_g,
+                    effective_state=eff_state,
+                    ref_state=food.preparation_state,
+                    yield_factor=food.yield_factor,
+                )
+                ing_macros.append(
+                    compute_macros_for_grams(food.macros_per_100g, ref_grams)
+                )
+            elif ing.grams > 0.0:
+                scale = anchor_g / ing.grams
+                ing_macros.append(
+                    Macros(
+                        kcal=round(ing.macros.kcal * scale, 1),
+                        protein_g=round(ing.macros.protein_g * scale, 1),
+                        carbs_g=round(ing.macros.carbs_g * scale, 1),
+                        fat_g=round(ing.macros.fat_g * scale, 1),
+                        fiber_g=(
+                            round(ing.macros.fiber_g * scale, 1)
+                            if ing.macros.fiber_g is not None
+                            else None
+                        ),
+                        sugars_g=(
+                            round(ing.macros.sugars_g * scale, 1)
+                            if ing.macros.sugars_g is not None
+                            else None
+                        ),
+                    )
+                )
+            else:
+                ing_macros.append(ing.macros)
+        total = sum_macros(ing_macros)
+        return total if total.kcal > 0.0 else item.macros
+
+    @staticmethod
+    def _allocate_anchored_slot_budgets(
+        anchor_macros: list[Macros],
+        remaining_budget: Macros,
+        *,
+        min_kcal: float,
+        min_protein: float,
+        min_fat: float,
+    ) -> list[Macros]:
+        """Distribute remaining_budget across items using base_grams-anchored macro shares."""
+        total_k = sum(max(m.kcal, 100.0) for m in anchor_macros) or 1.0
+        total_p = sum(m.protein_g for m in anchor_macros)
+        total_c = sum(m.carbs_g for m in anchor_macros)
+        total_f = sum(m.fat_g for m in anchor_macros)
+
+        budgets: list[Macros] = []
+        for m in anchor_macros:
+            k_share = max(m.kcal, 100.0) / total_k
+            p_share = (m.protein_g / total_p) if total_p > 1.0 else k_share
+            c_share = (m.carbs_g / total_c) if total_c > 1.0 else k_share
+            f_share = (m.fat_g / total_f) if total_f > 1.0 else k_share
+            budgets.append(
+                Macros(
+                    kcal=max(min_kcal, remaining_budget.kcal * k_share),
+                    protein_g=max(min_protein, remaining_budget.protein_g * p_share),
+                    carbs_g=max(0.0, remaining_budget.carbs_g * c_share),
+                    fat_g=max(min_fat, remaining_budget.fat_g * f_share),
+                    fiber_g=(remaining_budget.fiber_g or 0.0) * k_share,
+                )
+            )
+        return budgets
 
     @staticmethod
     def _ingredient_cache_key(ing: PlannedIngredient) -> RebalanceResolveKey:

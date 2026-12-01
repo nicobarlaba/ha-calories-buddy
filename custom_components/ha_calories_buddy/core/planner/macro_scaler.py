@@ -66,6 +66,7 @@ class ScalableIngredientInput:
     role: IngredientRole
     brand: str | None = None
     course: str | None = None
+    base_grams: float | None = None
 
 
 def allocate_slot_targets(
@@ -274,7 +275,12 @@ def _gram_bounds(
     item: ScalableIngredientInput,
     target: Macros | None = None,
 ) -> tuple[float, float]:
-    base = max(1.0, item.proposed_grams)
+    base = max(
+        1.0,
+        item.base_grams
+        if item.base_grams is not None and item.base_grams > 0.0
+        else item.proposed_grams,
+    )
     role = item.role
     cat = item.food.category.lower() if item.food is not None else "other"
     is_main_meal = target is not None and target.kcal >= 450.0
@@ -338,6 +344,7 @@ def _per_gram_macros(item: ScalableIngredientInput) -> Macros:
         carbs_g=m.carbs_g * factor,
         fat_g=m.fat_g * factor,
         fiber_g=(m.fiber_g * factor) if m.fiber_g is not None else None,
+        sugars_g=(m.sugars_g * factor) if m.sugars_g is not None else None,
     )
 
 
@@ -452,12 +459,19 @@ def scale_meal_ingredients(
         lo, hi = bounds[idx]
         rounded_g = max(lo, min(hi, _round_kitchen_grams(quantities[idx], it.role)))
         macros = _compute_item_macros(it, rounded_g)
+        base_grams = round(
+            it.base_grams
+            if it.base_grams is not None and it.base_grams > 0.0
+            else rounded_g,
+            1,
+        )
         planned.append(
             PlannedIngredient(
                 food_id=it.food.food_id if it.food is not None else None,
                 name=it.name,
                 brand=it.brand or (it.food.brand if it.food else None),
                 grams=round(rounded_g, 1),
+                base_grams=base_grams,
                 preparation_state=it.preparation_state,
                 role=it.role,
                 course=it.course,

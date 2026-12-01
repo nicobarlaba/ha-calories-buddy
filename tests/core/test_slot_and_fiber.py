@@ -39,6 +39,7 @@ from custom_components.ha_calories_buddy.core.planner.slot_resolver import (
     canonical_slot_group,
     default_slot_for_time,
     default_slots_for_language,
+    is_slot_expired_for_today,
     parse_hhmm_minutes,
     resolve_meal_slot,
     slot_approx_minutes,
@@ -536,3 +537,79 @@ async def test_add_item_to_meal_and_same_slot_auto_merge(
     assert len(added.items) == 3
     assert added.total_macros.kcal > merged.meal_log.total_macros.kcal
     assert (added.total_macros.fiber_g or 0.0) >= 3.0
+
+
+def test_is_slot_expired_for_today_all_rules() -> None:
+    """Verify Rule 1 (later slot logged), Rule 2 (wall-clock cutoff), and Rule 3 (last slot guard)."""
+    slots4_it = default_slots_for_language("it")
+    slots4_en = default_slots_for_language("en")
+    slots6_it = [
+        MealSlotConfig(slot_id="col", name="Colazione"),
+        MealSlotConfig(slot_id="sp_m", name="Spuntino"),
+        MealSlotConfig(slot_id="pr", name="Pranzo"),
+        MealSlotConfig(slot_id="mer", name="Merenda"),
+        MealSlotConfig(slot_id="cen", name="Cena"),
+        MealSlotConfig(slot_id="sp_s", name="Spuntino Serale"),
+    ]
+
+    # Rule 2 skipped when now_time is None and no later slot logged
+    for slot in slots4_it:
+        assert is_slot_expired_for_today(slot.name, slots4_it, now_time=None, logged_slot_keys=set()) is False
+
+    # Rule 1 (deterministic later-slot logged): works even with now_time=None or early morning
+    assert is_slot_expired_for_today("Colazione", slots4_it, now_time=None, logged_slot_keys={"pranzo"}) is True
+    assert is_slot_expired_for_today("Colazione", slots4_it, now_time=time(7, 30), logged_slot_keys={"pranzo"}) is True
+    assert is_slot_expired_for_today("Pranzo", slots4_it, now_time=None, logged_slot_keys={"pranzo"}) is False
+    assert is_slot_expired_for_today("Spuntino", slots4_it, now_time=None, logged_slot_keys={"pranzo"}) is False
+    assert is_slot_expired_for_today("Cena", slots4_it, now_time=None, logged_slot_keys={"pranzo"}) is False
+
+    # Accepts frozenset and unnormalized casing + EN/IT synonym matching
+    assert is_slot_expired_for_today("Breakfast", slots4_it, logged_slot_keys=frozenset({"Cena"})) is True
+    assert is_slot_expired_for_today("Pranzo", slots4_it, logged_slot_keys=frozenset({"Cena"})) is True
+    assert is_slot_expired_for_today("Spuntino", slots4_it, logged_slot_keys=frozenset({"Cena"})) is True
+    assert is_slot_expired_for_today("Cena", slots4_it, logged_slot_keys=frozenset({"Cena"})) is False
+
+    # Rule 2 (wall-clock expiry on 4-slot schedule: 08:00, 13:00, 16:30, 20:00, grace=60m)
+    assert is_slot_expired_for_today("Colazione", slots4_it, now_time=time(12, 59)) is False
+    assert is_slot_expired_for_today("Colazione", slots4_it, now_time=time(13, 0)) is True
+    # Late lunch at 14:30 is still visible because next slot (Spuntino) is at 16:30
+    assert is_slot_expired_for_today("Pranzo", slots4_it, now_time=time(14, 30)) is False
+    assert is_slot_expired_for_today("Pranzo", slots4_it, now_time=time(16, 29)) is False
+    assert is_slot_expired_for_today("Pranzo", slots4_it, now_time=time(16, 30)) is True
+    assert is_slot_expired_for_today("Spuntino", slots4_it, now_time=time(19, 59)) is False
+    assert is_slot_expired_for_today("Spuntino", slots4_it, now_time=time(20, 0)) is True
+
+    # Rule 2 grace_minutes overrides next_mins when consecutive slots are < grace_minutes apart
+    tight_slots = [
+        MealSlotConfig(slot_id="s1", name="Pre-Workout", approx_time="11:30"),
+        MealSlotConfig(slot_id="s2", name="Post-Workout", approx_time="12:00"),
+        MealSlotConfig(slot_id="s3", name="Dinner", approx_time="20:00"),
+    ]
+    assert is_slot_expired_for_today("Pre-Workout", tight_slots, now_time=time(12, 15), grace_minutes=60) is False
+    assert is_slot_expired_for_today("Pre-Workout", tight_slots, now_time=time(12, 30), grace_minutes=60) is True
+
+    # Rule 2 across 6-slot schedule (08:00, 10:30, 13:00, 16:30, 20:00, 22:00)
+    assert is_slot_expired_for_today("Colazione", slots6_it, now_time=time(10, 29)) is False
+    assert is_slot_expired_for_today("Colazione", slots6_it, now_time=time(10, 30)) is True
+    assert is_slot_expired_for_today("Spuntino", slots6_it, now_time=time(12, 59)) is False
+    assert is_slot_expired_for_today("Spuntino", slots6_it, now_time=time(13, 0)) is True
+    assert is_slot_expired_for_today("Morning Snack", slots6_it, now_time=time(13, 0)) is True
+    assert is_slot_expired_for_today("Afternoon Snack", slots6_it, now_time=time(17, 0)) is False
+    assert is_slot_expired_for_today("Merenda", slots6_it, now_time=time(20, 0)) is True
+    assert is_slot_expired_for_today("Cena", slots6_it, now_time=time(21, 59)) is False
+    assert is_slot_expired_for_today("Cena", slots6_it, now_time=time(22, 0)) is True
+
+    # Rule 3 (CRITICAL GUARD): last slot NEVER expires before midnight
+    assert is_slot_expired_for_today("Cena", slots4_it, now_time=time(23, 55)) is False
+    assert is_slot_expired_for_today("Dinner", slots4_en, now_time=time(23, 55)) is False
+    assert is_slot_expired_for_today("Spuntino Serale", slots6_it, now_time=time(23, 55)) is False
+    assert is_slot_expired_for_today(
+        "Dinner",
+        [MealSlotConfig(slot_id="d", name="Dinner", approx_time="19:00")],
+        now_time=time(23, 59),
+    ) is False
+
+    # Unknown or empty slots / empty schedule safely return False
+    assert is_slot_expired_for_today("MidnightFeast", slots4_it, now_time=time(23, 55), logged_slot_keys={"cena"}) is False
+    assert is_slot_expired_for_today("", slots4_it, now_time=time(23, 55)) is False
+    assert is_slot_expired_for_today("Colazione", [], now_time=time(23, 55)) is False

@@ -19,6 +19,7 @@ from custom_components.ha_calories_buddy.core.planner import macro_scaler
 from custom_components.ha_calories_buddy.core.planner.macro_scaler import (
     ScalableIngredientInput,
     _gram_bounds,
+    _per_gram_macros,
     allocate_slot_targets,
     classify_ingredient_role,
     compute_smart_slot_budget,
@@ -43,6 +44,7 @@ def _food(
     c: float,
     f: float,
     fib: float = 0.0,
+    sugars: float | None = None,
     yf: float = 1.0,
 ) -> EffectiveFood:
     return EffectiveFood(
@@ -51,7 +53,14 @@ def _food(
         normalized_name=name.lower(),
         category=category,
         preparation_state=state,
-        macros_per_100g=Macros(kcal=kcal, protein_g=p, carbs_g=c, fat_g=f, fiber_g=fib),
+        macros_per_100g=Macros(
+            kcal=kcal,
+            protein_g=p,
+            carbs_g=c,
+            fat_g=f,
+            fiber_g=fib,
+            sugars_g=sugars,
+        ),
         label_standard=LabelStandard.EU,
         yield_factor=yf,
         source=FoodSource.SEED,
@@ -393,3 +402,156 @@ def test_o1_coordinate_descent_tight_convergence_and_cleanup() -> None:
     # Returned total matches sum of individual planned ingredient macros
     assert total.kcal == pytest.approx(sum(i.macros.kcal for i in scaled), abs=0.2)
     assert total.protein_g == pytest.approx(sum(i.macros.protein_g for i in scaled), abs=0.2)
+
+
+def test_base_grams_anchoring_and_sugars_propagation() -> None:
+    """Verify base_grams anchors bounds without drift and sugars_g propagates accurately."""
+    chicken = _food("f_chicken", "Chicken", "poultry", kcal=110, p=23.1, c=0.0, f=1.9, sugars=0.0)
+    oats = _food("f_oats", "Oats", "oats", kcal=374, p=13.5, c=58.7, f=7.0, fib=10.1, sugars=1.2)
+    banana = _food(
+        "f_banana",
+        "Banana",
+        "fruit",
+        state=PreparationState.READY_TO_EAT,
+        kcal=89,
+        p=1.1,
+        c=22.8,
+        f=0.3,
+        fib=2.6,
+        sugars=12.2,
+    )
+    untracked_oil = _food(
+        "f_oil",
+        "Olive Oil",
+        "oil",
+        state=PreparationState.READY_TO_EAT,
+        kcal=884,
+        p=0.0,
+        c=0.0,
+        f=98.2,
+        sugars=None,
+    )
+
+    # 1. _gram_bounds anchors to base_grams rather than shrunken proposed_grams
+    target_high = Macros(kcal=700.0, protein_g=50.0, carbs_g=80.0, fat_g=20.0, fiber_g=10.0)
+    anchored = ScalableIngredientInput(
+        "Chicken",
+        chicken,
+        proposed_grams=95.0,
+        preparation_state=PreparationState.RAW,
+        role=IngredientRole.PROTEIN_ANCHOR,
+        base_grams=200.0,
+    )
+    direct = ScalableIngredientInput(
+        "Chicken",
+        chicken,
+        proposed_grams=200.0,
+        preparation_state=PreparationState.RAW,
+        role=IngredientRole.PROTEIN_ANCHOR,
+    )
+    assert _gram_bounds(anchored, target=target_high) == _gram_bounds(direct, target=target_high)
+
+    # 2. _per_gram_macros propagates sugars_g (None when untracked or food missing)
+    banana_pg = _per_gram_macros(
+        ScalableIngredientInput("Banana", banana, 120.0, PreparationState.READY_TO_EAT, IngredientRole.PRODUCE_FIXED)
+    )
+    assert banana_pg.sugars_g == pytest.approx(0.122, abs=1e-6)
+    oil_pg = _per_gram_macros(
+        ScalableIngredientInput("Olive Oil", untracked_oil, 10.0, PreparationState.READY_TO_EAT, IngredientRole.FAT_ANCHOR)
+    )
+    assert oil_pg.sugars_g is None
+    missing_pg = _per_gram_macros(
+        ScalableIngredientInput("Mystery", None, 50.0, PreparationState.READY_TO_EAT, IngredientRole.PRODUCE_FIXED)
+    )
+    assert missing_pg.sugars_g is None
+
+    # 3. Initial scaling captures base_grams == rounded grams and propagates sugars_g
+    initial_target = Macros(kcal=620.0, protein_g=45.0, carbs_g=75.0, fat_g=16.0, fiber_g=9.0)
+    initial_inputs = [
+        ScalableIngredientInput("Chicken", chicken, 140.0, PreparationState.RAW, IngredientRole.PROTEIN_ANCHOR),
+        ScalableIngredientInput("Oats", oats, 75.0, PreparationState.RAW, IngredientRole.CARB_ANCHOR),
+        ScalableIngredientInput("Banana", banana, 120.0, PreparationState.READY_TO_EAT, IngredientRole.PRODUCE_FIXED),
+        ScalableIngredientInput("Olive Oil", untracked_oil, 10.0, PreparationState.READY_TO_EAT, IngredientRole.FAT_ANCHOR),
+    ]
+    scaled_init, tot_init, warn_init = scale_meal_ingredients(initial_inputs, initial_target)
+    assert warn_init is False
+    for ing in scaled_init:
+        assert ing.base_grams == ing.grams
+    banana_out = next(i for i in scaled_init if i.name == "Banana")
+    chicken_out = next(i for i in scaled_init if i.name == "Chicken")
+    oil_out = next(i for i in scaled_init if i.name == "Olive Oil")
+    assert banana_out.macros.sugars_g == pytest.approx(round(banana_out.grams * 12.2 / 100.0, 1), abs=0.1)
+    assert chicken_out.macros.sugars_g == 0.0
+    assert oil_out.macros.sugars_g is None
+    expected_sugars = round(
+        sum(i.macros.sugars_g for i in scaled_init if i.macros.sugars_g is not None), 1
+    )
+    assert tot_init.sugars_g == pytest.approx(expected_sugars, abs=0.1)
+
+    # 4. Repeated scale-down then scale-back-up using preserved base_grams restores exact grams
+    low_target = Macros(kcal=420.0, protein_g=32.0, carbs_g=50.0, fat_g=10.0, fiber_g=6.0)
+    food_by_name = {
+        "Chicken": chicken,
+        "Oats": oats,
+        "Banana": banana,
+        "Olive Oil": untracked_oil,
+    }
+    down_inputs = [
+        ScalableIngredientInput(
+            ing.name,
+            food_by_name[ing.name],
+            ing.base_grams or ing.grams,
+            ing.preparation_state,
+            ing.role,
+            base_grams=ing.base_grams,
+        )
+        for ing in scaled_init
+    ]
+    scaled_down, tot_down, _ = scale_meal_ingredients(down_inputs, low_target)
+    assert tot_down.kcal < tot_init.kcal
+    for orig, shrunk in zip(scaled_init, scaled_down, strict=True):
+        assert shrunk.base_grams == orig.base_grams
+
+    up_inputs = [
+        ScalableIngredientInput(
+            ing.name,
+            food_by_name[ing.name],
+            ing.base_grams or ing.grams,
+            ing.preparation_state,
+            ing.role,
+            base_grams=ing.base_grams,
+        )
+        for ing in scaled_down
+    ]
+    scaled_up, tot_up, _ = scale_meal_ingredients(up_inputs, initial_target)
+    assert [i.grams for i in scaled_up] == [i.grams for i in scaled_init]
+    assert [i.base_grams for i in scaled_up] == [i.base_grams for i in scaled_init]
+    assert tot_up.kcal == tot_init.kcal
+    assert tot_up.sugars_g == tot_init.sugars_g
+
+    # 5. scale_day_meals sums sugars_g across slots and leaves all-untracked meals as None
+    _, day_tot_tracked, _ = scale_day_meals(
+        [("Meal", initial_inputs, initial_target)],
+        initial_target,
+    )
+    assert day_tot_tracked.sugars_g is not None and day_tot_tracked.sugars_g > 0.0
+
+    _, day_tot_untracked, _ = scale_day_meals(
+        [
+            (
+                "OilOnly",
+                [
+                    ScalableIngredientInput(
+                        "Olive Oil",
+                        untracked_oil,
+                        15.0,
+                        PreparationState.READY_TO_EAT,
+                        IngredientRole.FAT_ANCHOR,
+                    )
+                ],
+                Macros(kcal=150.0, protein_g=0.0, carbs_g=0.0, fat_g=16.0, fiber_g=0.0),
+            )
+        ],
+        Macros(kcal=150.0, protein_g=0.0, carbs_g=0.0, fat_g=16.0, fiber_g=0.0),
+    )
+    assert day_tot_untracked.sugars_g is None

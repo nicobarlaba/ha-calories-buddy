@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, time
 
 from custom_components.ha_calories_buddy.core.models import (
@@ -283,3 +284,92 @@ def extract_logged_slot_keys(meals: list[MealLog]) -> set[str]:
         for m in meals
         if m.status != MealStatus.DELETED and normalize_text(m.meal_slot)
     }
+
+
+def is_slot_expired_for_today(
+    slot_name: str,
+    configured_slots: Sequence[MealSlotConfig],
+    *,
+    now_time: time | None = None,
+    logged_slot_keys: set[str] | frozenset[str] | None = None,
+    grace_minutes: int = 60,
+) -> bool:
+    """Return True when an unlogged planned slot has expired for today.
+
+    Rules:
+    - Rule 3 (guard): The last configured slot of the day never expires before midnight.
+    - Rule 1 (deterministic): If any strictly later slot has already been logged, the slot is expired.
+    - Rule 2 (wall-clock, evaluated only when ``now_time`` is provided): The slot expires once
+      ``now_time`` reaches ``max(next_slot_time, target_slot_time + grace_minutes)``.
+    """
+    slots = list(configured_slots)
+    if not slots:
+        return False
+
+    norm_target = normalize_text(slot_name)
+    if not norm_target:
+        return False
+
+    indexed = [
+        (slot_approx_minutes(slot, all_slots=slots), idx, slot)
+        for idx, slot in enumerate(slots)
+    ]
+    indexed.sort(key=lambda entry: (entry[0], entry[1]))
+
+    target_idx = next(
+        (
+            i
+            for i, (_, _, slot) in enumerate(indexed)
+            if normalize_text(slot.name) == norm_target
+            or normalize_text(slot.slot_id) == norm_target
+        ),
+        None,
+    )
+    if target_idx is None:
+        target_group = canonical_slot_group(slot_name)
+        if target_group != "other":
+            target_idx = next(
+                (
+                    i
+                    for i, (_, _, slot) in enumerate(indexed)
+                    if effective_slot_group(slot, slots) == target_group
+                ),
+                None,
+            )
+            if target_idx is None:
+                target_idx = next(
+                    (
+                        i
+                        for i, (_, _, slot) in enumerate(indexed)
+                        if canonical_slot_group(slot.name) == target_group
+                    ),
+                    None,
+                )
+    if target_idx is None:
+        return False
+
+    # Rule 3: The last configured slot of the day never expires before midnight.
+    if target_idx >= len(indexed) - 1:
+        return False
+
+    # Rule 1: Deterministic expiry when any strictly later slot is already logged.
+    if logged_slot_keys:
+        normalized_logged = {
+            norm for key in logged_slot_keys if (norm := normalize_text(key))
+        }
+        for _, _, later_slot in indexed[target_idx + 1 :]:
+            if (
+                normalize_text(later_slot.name) in normalized_logged
+                or normalize_text(later_slot.slot_id) in normalized_logged
+            ):
+                return True
+
+    # Rule 2: Wall-clock expiry, evaluated only when now_time is explicitly supplied.
+    if now_time is None:
+        return False
+
+    target_mins = indexed[target_idx][0]
+    next_mins = indexed[target_idx + 1][0]
+    now_mins = now_time.hour * 60 + now_time.minute
+    cutoff_mins = max(next_mins, target_mins + max(0, int(grace_minutes)))
+    return now_mins >= cutoff_mins
