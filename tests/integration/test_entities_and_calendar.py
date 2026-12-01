@@ -426,3 +426,87 @@ async def test_coordinator_listener_filtering_and_attribute_guard(
         assert wear_refresh_spy.call_count == 1
         assert wear_coord.data is not None
         assert wear_coord.data.active_kcal == pytest.approx(620.0)
+
+
+async def test_sensor_sugars_attributes_unrecorded_attrs_and_calendar_parse_warning(
+    hass: HomeAssistant,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify sugars_g sensor attributes, _unrecorded_attributes, and calendar JSON warning log."""
+    import logging
+
+    from custom_components.ha_calories_buddy.calendar import _planned_to_calendar_event
+    from custom_components.ha_calories_buddy.core.models import (
+        Macros,
+        MealPlanItem,
+        PlanItemStatus,
+    )
+    from custom_components.ha_calories_buddy.sensor import CaloriesBuddySensor
+    from custom_components.ha_calories_buddy.switch import CaloriesBuddyTrainingDaySwitch
+
+    assert "by_slot" in CaloriesBuddySensor._unrecorded_attributes
+    assert "safety_warnings" in CaloriesBuddySensor._unrecorded_attributes
+    assert "adaptive_confidence" in CaloriesBuddySensor._unrecorded_attributes
+    assert "scheduled_workouts" in CaloriesBuddyTrainingDaySwitch._unrecorded_attributes
+    assert "calendar_workouts" in CaloriesBuddyTrainingDaySwitch._unrecorded_attributes
+
+    _, person_entries = await setup_hub_and_persons(hass)
+    ent_reg = er.async_get(hass)
+    entities = er.async_entries_for_config_entry(ent_reg, person_entries[0].entry_id)
+
+    # Seed apple has tracked sugars_g > 0
+    await hass.services.async_call(
+        DOMAIN,
+        "log_meal_item",
+        {
+            "person": "Marco",
+            "food_id": "seed_apple",
+            "quantity": 150,
+            "unit": "g",
+            "state": "ready_to_eat",
+            "meal_slot": "Spuntino",
+        },
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+    carbs_ent = next(
+        e.entity_id for e in entities if e.unique_id == "person_marco_carbs_consumed"
+    )
+    consumed_ent = next(
+        e.entity_id for e in entities if e.unique_id == "person_marco_calories_consumed"
+    )
+    carbs_state = hass.states.get(carbs_ent)
+    consumed_state = hass.states.get(consumed_ent)
+    assert carbs_state is not None
+    assert carbs_state.attributes["sugars_g"] is not None
+    assert float(carbs_state.attributes["sugars_g"]) > 10.0
+
+    assert consumed_state is not None
+    by_slot = consumed_state.attributes["by_slot"]
+    assert "Spuntino" in by_slot
+    assert by_slot["Spuntino"]["sugars_g"] == pytest.approx(
+        float(carbs_state.attributes["sugars_g"]), abs=0.2
+    )
+
+    # Corrupted ingredients_json on a planned item logs structured warning instead of silent pass
+    bad_item = MealPlanItem(
+        plan_item_id="pitem_bad_json",
+        plan_day_id="pday_bad",
+        meal_slot="Cena",
+        title="Broken Dish",
+        ingredients_json="{not-valid-json",
+        macros=Macros(kcal=400, protein_g=30, carbs_g=40, fat_g=10),
+        status=PlanItemStatus.PLANNED,
+    )
+    runtime: DomainRuntime = hass.data[DOMAIN]
+    profile = runtime.persons["person_marco"].profile
+    with caplog.at_level(logging.WARNING):
+        ev = _planned_to_calendar_event(
+            dt_util.now().date(), bad_item, profile.meal_slots, profile.language
+        )
+    assert "Broken Dish" in ev.summary
+    assert any(
+        "calendar_plan_ingredients_parse_failed" in rec.message
+        for rec in caplog.records
+    )

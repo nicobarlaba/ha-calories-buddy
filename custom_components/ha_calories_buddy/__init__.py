@@ -99,48 +99,11 @@ from custom_components.ha_calories_buddy.core.models import (
     TargetMode,
     TDEEEngineType,
 )
-from custom_components.ha_calories_buddy.core.nutrition.providers.open_food_facts import (
-    OpenFoodFactsProvider,
-)
-from custom_components.ha_calories_buddy.core.nutrition.providers.usda import USDAProvider
-from custom_components.ha_calories_buddy.core.nutrition.recipes import RecipeService
-from custom_components.ha_calories_buddy.core.nutrition.resolver import FoodResolver
-from custom_components.ha_calories_buddy.core.planner.meal_parser import (
-    MealLoggingService,
-)
-from custom_components.ha_calories_buddy.core.planner.meal_planner import (
-    MealPlannerService,
-)
-from custom_components.ha_calories_buddy.core.planner.preferences import (
-    PreferenceEngine,
-)
-from custom_components.ha_calories_buddy.core.planner.rebalancer import (
-    MealRebalancerService,
-)
-from custom_components.ha_calories_buddy.core.planner.shopping import (
-    ShoppingListService,
-)
 from custom_components.ha_calories_buddy.core.planner.slot_resolver import (
     slot_approx_minutes,
 )
 from custom_components.ha_calories_buddy.core.storage.database import Database
-from custom_components.ha_calories_buddy.core.storage.food_repo import FoodRepository
-from custom_components.ha_calories_buddy.core.storage.meal_repo import MealRepository
-from custom_components.ha_calories_buddy.core.storage.plan_repo import (
-    MealPlanRepository,
-)
-from custom_components.ha_calories_buddy.core.storage.preference_repo import (
-    PreferenceRepository,
-)
-from custom_components.ha_calories_buddy.core.storage.profile_repo import ProfileRepository
-from custom_components.ha_calories_buddy.core.storage.recipe_repo import RecipeRepository
 from custom_components.ha_calories_buddy.core.storage.seeder import seed_database_if_empty
-from custom_components.ha_calories_buddy.core.storage.shopping_repo import (
-    ShoppingRepository,
-)
-from custom_components.ha_calories_buddy.core.storage.workout_repo import (
-    WorkoutRepository,
-)
 from custom_components.ha_calories_buddy.frontend import async_register_frontend
 from custom_components.ha_calories_buddy.llm_api import async_register_llm_api
 from custom_components.ha_calories_buddy.notifications import (
@@ -324,84 +287,7 @@ async def _ensure_runtime(hass: HomeAssistant) -> DomainRuntime:
         await seed_database_if_empty(db)
 
         session = async_get_clientsession(hass)
-        food_repo = FoodRepository(db)
-        meal_repo = MealRepository(db)
-        profile_repo = ProfileRepository(db)
-        preference_repo = PreferenceRepository(db)
-        plan_repo = MealPlanRepository(db)
-        recipe_repo = RecipeRepository(db)
-        shopping_repo = ShoppingRepository(db)
-        workout_repo = WorkoutRepository(db)
-        preference_engine = PreferenceEngine(
-            preference_repo,
-            meal_repo,
-            global_notes_getter=lambda: (
-                hass.data[DOMAIN].hub.global_baseline_notes
-                if DOMAIN in hass.data and hass.data[DOMAIN].hub is not None
-                else ""
-            ),
-        )
-        off_provider = OpenFoodFactsProvider(session)
-        usda_provider = USDAProvider(session, api_key=None)
-        resolver = FoodResolver(food_repo, off_provider=off_provider, usda_provider=usda_provider)
-
-        placeholder_logging = MealLoggingService(
-            meal_repo=meal_repo,
-            food_repo=food_repo,
-            resolver=resolver,
-            llm_client_getter=lambda _p: None,
-        )
-        placeholder_planner = MealPlannerService(
-            plan_repo=plan_repo,
-            meal_repo=meal_repo,
-            preference_engine=preference_engine,
-            resolver=resolver,
-            llm_client_getter=lambda _p: None,
-            recipe_repo=recipe_repo,
-        )
-        placeholder_rebalancer = MealRebalancerService(
-            plan_repo=plan_repo,
-            meal_repo=meal_repo,
-            resolver=resolver,
-            planner_service=placeholder_planner,
-        )
-        placeholder_recipes = RecipeService(
-            recipe_repo=recipe_repo,
-            food_repo=food_repo,
-            resolver=resolver,
-            llm_client_getter=lambda _p: None,
-        )
-        placeholder_shopping = ShoppingListService(
-            plan_repo=plan_repo,
-            meal_repo=meal_repo,
-            food_repo=food_repo,
-            shopping_repo=shopping_repo,
-            preference_engine=preference_engine,
-        )
-
-        runtime = DomainRuntime(
-            hass=hass,
-            db=db,
-            food_repo=food_repo,
-            meal_repo=meal_repo,
-            profile_repo=profile_repo,
-            preference_repo=preference_repo,
-            plan_repo=plan_repo,
-            recipe_repo=recipe_repo,
-            shopping_repo=shopping_repo,
-            workout_repo=workout_repo,
-            preference_engine=preference_engine,
-            session=session,
-            off_provider=off_provider,
-            usda_provider=usda_provider,
-            resolver=resolver,
-            logging_service=placeholder_logging,
-            planner_service=placeholder_planner,
-            rebalancer_service=placeholder_rebalancer,
-            recipe_service=placeholder_recipes,
-            shopping_service=placeholder_shopping,
-        )
-        runtime.update_usda_api_key(None)
+        runtime = DomainRuntime.create(hass, db, session)
 
         async def _on_ha_stop(_event: Event) -> None:
             await db.close()
@@ -515,33 +401,38 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a Hub or Person Profile ConfigEntry cleanly."""
-    runtime: DomainRuntime | None = hass.data.get(DOMAIN)
-    if runtime is None:
-        return True
+    lock: asyncio.Lock = hass.data.setdefault(f"{DOMAIN}_init_lock", asyncio.Lock())
+    async with lock:
+        runtime: DomainRuntime | None = hass.data.get(DOMAIN)
+        if runtime is None:
+            return True
 
-    kind = entry.data.get(ENTRY_KIND, ENTRY_KIND_PERSON)
-    if kind == ENTRY_KIND_HUB:
-        runtime.hub = None
-        unload_ok = True
-    else:
-        unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-        person_id = entry.data.get(CONF_PERSON_ID)
-        if person_id and person_id in runtime.persons:
-            person_rt = runtime.persons.pop(person_id)
-            await person_rt.coordinator.async_shutdown()
+        kind = entry.data.get(ENTRY_KIND, ENTRY_KIND_PERSON)
+        if kind == ENTRY_KIND_HUB:
+            runtime.hub = None
+            runtime.update_usda_api_key(None)
+            unload_ok = True
+        else:
+            unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+            person_id = entry.data.get(CONF_PERSON_ID)
+            if person_id and person_id in runtime.persons:
+                person_rt = runtime.persons.pop(person_id)
+                await person_rt.coordinator.async_shutdown()
 
-    if runtime.hub is None and not runtime.persons:
-        if runtime.llm_api_unsub is not None:
-            runtime.llm_api_unsub()
-            runtime.llm_api_unsub = None
-        if runtime.notify_action_unsub is not None:
-            runtime.notify_action_unsub()
-            runtime.notify_action_unsub = None
-        if runtime.stop_unsub is not None:
-            runtime.stop_unsub()
-            runtime.stop_unsub = None
-        await runtime.db.close()
-        hass.data.pop(DOMAIN, None)
-        hass.data.pop(f"{DOMAIN}_init_lock", None)
+        if runtime.hub is None and not runtime.persons:
+            if runtime.llm_api_unsub is not None:
+                runtime.llm_api_unsub()
+                runtime.llm_api_unsub = None
+            if runtime.notify_action_unsub is not None:
+                runtime.notify_action_unsub()
+                runtime.notify_action_unsub = None
+            if runtime.stop_unsub is not None:
+                runtime.stop_unsub()
+                runtime.stop_unsub = None
+            for svc_name in list(hass.services.async_services_for_domain(DOMAIN)):
+                hass.services.async_remove(DOMAIN, svc_name)
+            runtime.services_registered = False
+            await runtime.db.close()
+            hass.data.pop(DOMAIN, None)
 
-    return unload_ok
+        return unload_ok

@@ -7,15 +7,18 @@ from typing import Any
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
-from custom_components.ha_calories_buddy.const import CONF_PERSON_ID, DOMAIN, VERSION
+from custom_components.ha_calories_buddy.actions.context import ActionError
+from custom_components.ha_calories_buddy.actions.workouts import async_set_training_day
+from custom_components.ha_calories_buddy.const import CONF_PERSON_ID, DOMAIN
 from custom_components.ha_calories_buddy.coordinator import (
+    PersonDashboardState,
     PersonNutritionCoordinator,
 )
-from custom_components.ha_calories_buddy.core.models import TrainingDayOverride
+from custom_components.ha_calories_buddy.entity import CaloriesBuddyEntity
 from custom_components.ha_calories_buddy.runtime import DomainRuntime
 
 
@@ -36,14 +39,12 @@ async def async_setup_entry(
     async_add_entities([CaloriesBuddyTrainingDaySwitch(person_rt.coordinator, runtime)])
 
 
-class CaloriesBuddyTrainingDaySwitch(
-    CoordinatorEntity[PersonNutritionCoordinator], SwitchEntity
-):
+class CaloriesBuddyTrainingDaySwitch(CaloriesBuddyEntity, SwitchEntity):
     """Toggle manual/auto Training Day status for today (activates training targets)."""
 
-    _attr_has_entity_name = True
     _attr_translation_key = "training_day"
     _attr_icon = "mdi:dumbbell"
+    _unrecorded_attributes = frozenset({"scheduled_workouts", "calendar_workouts"})
 
     def __init__(
         self,
@@ -55,13 +56,6 @@ class CaloriesBuddyTrainingDaySwitch(
         person = coordinator.profile
         self._person_id = person.person_id
         self._attr_unique_id = f"{person.person_id}_training_day"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, person.person_id)},
-            name=f"Calories Buddy — {person.display_name}",
-            manufacturer="ha-calories-buddy",
-            model="Personal Dietitian Profile",
-            sw_version=VERSION,
-        )
 
     @property
     def is_on(self) -> bool | None:
@@ -70,62 +64,61 @@ class CaloriesBuddyTrainingDaySwitch(
             return None
         return bool(self.coordinator.data.is_training_day)
 
-    @property
-    def extra_state_attributes(self) -> dict[str, Any] | None:
+    def _compute_extra_state_attributes(
+        self, state: PersonDashboardState
+    ) -> dict[str, Any] | None:
         """Expose workout source, scheduled sessions, and whether training targets apply."""
-        data = self.coordinator.data
-        if data is None:
-            return None
-        manual = data.profile.manual_targets
+        manual = state.profile.manual_targets
         training_targets_active = bool(
-            data.is_training_day
+            state.is_training_day
             and manual is not None
             and manual.training_kcal is not None
         )
         return {
-            "source": data.training_day_source,
-            "scheduled_workouts": [w.model_dump(mode="json") for w in data.today_workouts],
+            "source": state.training_day_source,
+            "scheduled_workouts": [
+                w.model_dump(mode="json") for w in state.today_workouts
+            ],
             "calendar_workouts": [
                 w.model_dump(mode="json")
-                for w in data.calendar_workouts_by_date.get(data.today, [])
+                for w in state.calendar_workouts_by_date.get(state.today, [])
             ],
             "training_targets_active": training_targets_active,
         }
 
+    async def _async_apply_training_day(
+        self, *, is_training_day: bool, reason: str
+    ) -> None:
+        person_rt = self._runtime.persons.get(self._person_id)
+        if person_rt is None:
+            raise HomeAssistantError(
+                f"Person profile is not active: {self._person_id}"
+            )
+        today = (
+            self.coordinator.data.today
+            if self.coordinator.data is not None
+            else dt_util.now().date()
+        )
+        try:
+            await async_set_training_day(
+                self._runtime,
+                person_rt,
+                target_date=today,
+                is_training_day=is_training_day,
+                source="manual",
+                reason=reason,
+            )
+        except ActionError as exc:
+            raise HomeAssistantError(str(exc)) from exc
+
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Mark today as a manual Training Day and recompute targets."""
-        today = self.coordinator.data.today if self.coordinator.data else None
-        if today is None:
-            await self.coordinator.async_refresh()
-            assert self.coordinator.data is not None
-            today = self.coordinator.data.today
-        await self._runtime.workout_repo.set_override(
-            TrainingDayOverride(
-                person_id=self._person_id,
-                override_date=today,
-                is_training_day=True,
-                source="manual",
-            )
-        )
-        await self._runtime.async_notify_person_updated(
-            self._person_id, "training_day_on"
+        await self._async_apply_training_day(
+            is_training_day=True, reason="training_day_on"
         )
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Mark today as a manual Rest Day and recompute targets."""
-        today = self.coordinator.data.today if self.coordinator.data else None
-        if today is None:
-            await self.coordinator.async_refresh()
-            assert self.coordinator.data is not None
-            today = self.coordinator.data.today
-        await self._runtime.workout_repo.set_override(
-            TrainingDayOverride(
-                person_id=self._person_id,
-                override_date=today,
-                is_training_day=False,
-                source="manual",
-            )
-        )
-        await self._runtime.async_notify_person_updated(
-            self._person_id, "training_day_off"
+        await self._async_apply_training_day(
+            is_training_day=False, reason="training_day_off"
         )

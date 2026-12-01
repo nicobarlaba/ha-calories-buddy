@@ -6,12 +6,12 @@ import asyncio
 import logging
 import time as time_mod
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
-from homeassistant.core import Event, EventStateChangedData, HomeAssistant, State, callback
+from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.event import (
     async_track_state_change_event,
@@ -30,6 +30,7 @@ from custom_components.ha_calories_buddy.core.models import (
     MealLog,
     MealPlanItem,
     PersonProfile,
+    PlanItemStatus,
     ScheduledCalendarWorkout,
     TDEEEngineType,
     WorkoutScheduleItem,
@@ -46,12 +47,29 @@ from custom_components.ha_calories_buddy.core.physiology.tdee import (
     calculate_wearable_dynamic_tdee,
     update_ema,
 )
+from custom_components.ha_calories_buddy.core.planner.slot_resolver import (
+    default_slots_for_language,
+    extract_logged_slot_keys,
+    is_slot_expired_for_today,
+)
+from custom_components.ha_calories_buddy.core.storage.meal_repo import (
+    compute_daily_totals_from_meals,
+)
+from custom_components.ha_calories_buddy.core.storage.seeder import normalize_text
 from custom_components.ha_calories_buddy.runtime import DomainRuntime
+from custom_components.ha_calories_buddy.units_ha import (
+    INVALID_STATES,
+    read_body_fat_pct,
+    read_energy_kcal,
+    read_steps,
+    read_weight_kg,
+)
 
 _LOGGER = get_logger(__name__)
-INVALID_STATES = frozenset({"unknown", "unavailable", "none", ""})
 _CALENDAR_CACHE_TTL_S = 900.0
 _CALENDAR_FETCH_TIMEOUT_S = 5.0
+_BUDGET_REACHED_KCAL = 100.0
+_BUDGET_REACHED_PCT = 0.05
 
 
 @dataclass
@@ -89,6 +107,28 @@ class PersonDashboardState:
         default_factory=dict
     )
     recent_activities: list[CompletedActivity] = field(default_factory=list)
+    planned_today_meta: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class DateDashboardContext:
+    """Date-specific dashboard context supporting both today and historical/future dates."""
+
+    target_date: date
+    today: date
+    is_today: bool
+    tdee: TDEEResult
+    targets: TargetResult
+    meals: list[MealLog]
+    totals: DailyTotals
+    planned_items: list[MealPlanItem]
+    planned_payload: list[dict[str, Any]]
+    planned_today_meta: dict[str, Any]
+    workouts: dict[str, Any]
+    biometrics: dict[str, Any]
+    latest_weight_kg: float | None
+    is_training_day: bool
+    training_day_source: str
 
 
 def _entity_friendly_name(hass: HomeAssistant, entity_id: str | None) -> str | None:
@@ -102,88 +142,39 @@ def _entity_friendly_name(hass: HomeAssistant, entity_id: str | None) -> str | N
     return entity_id
 
 
-def _parse_numeric_state(state: State | None) -> tuple[float | None, str]:
-    if state is None:
-        return None, ""
-    raw = str(state.state).strip()
-    if raw.lower() in INVALID_STATES:
-        return None, ""
+def _parse_colon_duration_min(raw: str) -> float | None:
+    parts = [p.strip() for p in raw.split(":")]
     try:
-        val = float(raw)
+        nums = [float(p) for p in parts]
     except ValueError:
-        return None, ""
-    unit = str(state.attributes.get("unit_of_measurement") or "").strip()
-    return val, unit
-
-
-def _read_weight_kg(hass: HomeAssistant, entity_id: str | None) -> float | None:
-    if not entity_id:
         return None
-    val, unit = _parse_numeric_state(hass.states.get(entity_id))
-    if val is None or val <= 0:
-        return None
-    u = unit.lower()
-    if u in ("lb", "lbs", "pound", "pounds"):
-        return round(val * 0.45359237, 2)
-    if u == "g":
-        return round(val / 1000.0, 2)
-    return round(val, 2)
+    if len(nums) == 3:
+        return round(nums[0] * 60.0 + nums[1] + nums[2] / 60.0, 1)
+    if len(nums) == 2:
+        return round(nums[0] + nums[1] / 60.0, 1)
+    return None
 
 
-def _read_energy_kcal(hass: HomeAssistant, entity_id: str | None) -> float | None:
-    if not entity_id:
-        return None
-    val, unit = _parse_numeric_state(hass.states.get(entity_id))
-    if val is None or val < 0:
-        return None
-    u = unit.lower()
-    if u == "kj":
-        return round(val / 4.184, 1)
-    if u == "mcal":
-        return round(val * 1000.0, 1)
-    return round(val, 1)
-
-
-def _read_percentage(hass: HomeAssistant, entity_id: str | None) -> float | None:
-    if not entity_id:
-        return None
-    val, _ = _parse_numeric_state(hass.states.get(entity_id))
-    if val is None or not (3.0 <= val <= 65.0):
-        return None
-    return round(val, 1)
-
-
-def _read_steps(hass: HomeAssistant, entity_id: str | None) -> int | None:
-    if not entity_id:
-        return None
-    val, _ = _parse_numeric_state(hass.states.get(entity_id))
-    if val is None or val < 0:
-        return None
-    return int(round(val))
-
-
-def _parse_duration_min(raw: Any) -> float | None:
-    if raw is None or raw == "":
+def _parse_duration_min(raw: Any, *, default_unit: str = "auto") -> float | None:
+    if raw is None or raw == "" or isinstance(raw, bool):
         return None
     if isinstance(raw, str) and ":" in raw:
-        parts = [p.strip() for p in raw.split(":")]
-        try:
-            nums = [float(p) for p in parts]
-            if len(nums) == 3:
-                return round(nums[0] * 60.0 + nums[1] + nums[2] / 60.0, 1)
-            if len(nums) == 2:
-                return round(nums[0] + nums[1] / 60.0, 1)
-        except ValueError:
-            return None
+        return _parse_colon_duration_min(raw)
     try:
         val = float(raw)
     except (TypeError, ValueError):
         return None
-    if val < 0:
+    if val < 0.0:
         return None
-    if val > 20000:  # Garmin milliseconds
+    if default_unit == "min":
+        return round(val, 1)
+    if default_unit == "sec":
+        if val > 86400.0:
+            return round(val / 60000.0, 1)
+        return round(val / 60.0, 1)
+    if val > 20000.0:  # Garmin milliseconds
         return round(val / 60000.0, 1)
-    if val > 240:  # Seconds
+    if val > 240.0:  # Seconds
         return round(val / 60.0, 1)
     return round(val, 1)
 
@@ -194,23 +185,77 @@ def _activity_type_label(raw: Any) -> str:
     return str(raw or "other")
 
 
+def _parse_activity_start_time(raw: dict[str, Any]) -> str | None:
+    """Extract an ISO start timestamp string from Garmin/Strava/generic activity payloads."""
+    raw_start: Any = None
+    for key in (
+        "startTimeLocal",
+        "start_date_local",
+        "startTime",
+        "start_time",
+        "startTimeGMT",
+    ):
+        val = raw.get(key)
+        if val is not None and str(val).strip():
+            raw_start = val
+            break
+
+    if raw_start is not None:
+        if isinstance(raw_start, (int, float)) and not isinstance(raw_start, bool):
+            ts_val = float(raw_start)
+            if ts_val > 1e12:
+                ts_val /= 1000.0
+            try:
+                return dt_util.as_local(datetime.fromtimestamp(ts_val, tz=UTC)).isoformat()
+            except (OSError, OverflowError, ValueError):
+                return None
+        return str(raw_start).strip()
+
+    begin_ts = raw.get("beginTimestamp")
+    if begin_ts is not None and not isinstance(begin_ts, bool):
+        try:
+            ts_val = float(begin_ts)
+            if ts_val > 1e12:
+                ts_val /= 1000.0
+            return dt_util.as_local(datetime.fromtimestamp(ts_val, tz=UTC)).isoformat()
+        except (TypeError, ValueError, OSError, OverflowError):
+            return None
+    return None
+
+
 def _parse_single_activity(raw: dict[str, Any]) -> CompletedActivity | None:
     name = str(
         raw.get("activityName")
         or raw.get("name")
         or raw.get("title")
-        or _activity_type_label(raw.get("activityType"))
+        or _activity_type_label(raw.get("activityType") or raw.get("type"))
     ).strip()
     if not name or name.lower() in INVALID_STATES:
         return None
-    cal_raw = raw.get("calories") if raw.get("calories") is not None else raw.get("activeKilocalories")
+    cal_raw = (
+        raw.get("calories")
+        if raw.get("calories") is not None
+        else raw.get("activeKilocalories")
+    )
     try:
-        calories = round(float(cal_raw), 1) if cal_raw is not None else None
+        calories = (
+            round(float(cal_raw), 1)
+            if cal_raw is not None and not isinstance(cal_raw, bool)
+            else None
+        )
     except (TypeError, ValueError):
         calories = None
-    dist_raw = raw.get("distance") if raw.get("distance") is not None else raw.get("distance_km")
+    dist_raw = (
+        raw.get("distance")
+        if raw.get("distance") is not None
+        else raw.get("distance_km")
+    )
     try:
-        dist_val = float(dist_raw) if dist_raw is not None else None
+        dist_val = (
+            float(dist_raw)
+            if dist_raw is not None and not isinstance(dist_raw, bool)
+            else None
+        )
         distance_km = (
             round(dist_val / 1000.0, 2)
             if dist_val is not None and raw.get("distance") is not None and dist_val > 100
@@ -218,15 +263,26 @@ def _parse_single_activity(raw: dict[str, Any]) -> CompletedActivity | None:
         )
     except (TypeError, ValueError):
         distance_km = None
-    start = raw.get("startTimeLocal") or raw.get("startTime") or raw.get("start_time")
+
+    if raw.get("duration_min") is not None:
+        duration_min = _parse_duration_min(raw.get("duration_min"), default_unit="min")
+    elif raw.get("duration") is not None:
+        duration_min = _parse_duration_min(raw.get("duration"), default_unit="auto")
+    elif raw.get("moving_time") is not None:
+        duration_min = _parse_duration_min(raw.get("moving_time"), default_unit="sec")
+    elif raw.get("elapsed_time") is not None:
+        duration_min = _parse_duration_min(raw.get("elapsed_time"), default_unit="sec")
+    else:
+        duration_min = None
+
     return CompletedActivity(
         activity_id=str(raw.get("activityId") or raw.get("id") or ""),
         name=name,
-        activity_type=_activity_type_label(raw.get("activityType") or raw.get("activity_type")),
-        start_time=str(start) if start else None,
-        duration_min=_parse_duration_min(
-            raw.get("duration_min") if raw.get("duration_min") is not None else raw.get("duration")
+        activity_type=_activity_type_label(
+            raw.get("activityType") or raw.get("activity_type") or raw.get("type")
         ),
+        start_time=_parse_activity_start_time(raw),
+        duration_min=duration_min,
         calories=calories,
         distance_km=distance_km,
     )
@@ -242,18 +298,148 @@ def _read_recent_activities(
         return []
     attrs: dict[str, Any] = dict(st.attributes) if st.attributes else {}
     out: list[CompletedActivity] = []
-    raw_list = attrs.get("last_activities") or attrs.get("activities")
-    if isinstance(raw_list, list):
+
+    raw_list: list[Any] | None = None
+    for list_key in ("last_activities", "recent_activities", "activities"):
+        cand = attrs.get(list_key)
+        if isinstance(cand, list) and cand:
+            raw_list = cand
+            break
+
+    if raw_list is not None:
         for entry in raw_list[:10]:
             if isinstance(entry, dict):
                 parsed = _parse_single_activity(entry)
                 if parsed is not None:
                     out.append(parsed)
-    elif attrs.get("activityName") or attrs.get("activityType"):
+        return out
+
+    single_last = attrs.get("last_activity")
+    if isinstance(single_last, dict):
+        parsed = _parse_single_activity(single_last)
+        if parsed is not None:
+            out.append(parsed)
+        return out
+
+    if attrs.get("activityName") or attrs.get("activityType"):
         parsed = _parse_single_activity(dict(attrs))
         if parsed is not None:
             out.append(parsed)
     return out
+
+
+def activity_local_date(act: CompletedActivity) -> date | None:
+    """Resolve a CompletedActivity's local calendar date from its start_time."""
+    raw = (act.start_time or "").strip()
+    if not raw:
+        return None
+    try:
+        numeric_ts = float(raw)
+    except ValueError:
+        numeric_ts = None
+    if numeric_ts is not None:
+        if numeric_ts > 1e12:
+            numeric_ts /= 1000.0
+        try:
+            return dt_util.as_local(datetime.fromtimestamp(numeric_ts, tz=UTC)).date()
+        except (OSError, OverflowError, ValueError):
+            return None
+
+    parsed_dt = dt_util.parse_datetime(raw)
+    if parsed_dt is not None:
+        if parsed_dt.tzinfo is not None:
+            return dt_util.as_local(parsed_dt).date()
+        return parsed_dt.date()
+
+    if len(raw) >= 10:
+        try:
+            return date.fromisoformat(raw[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def is_meaningful_activity_for_date(
+    act: CompletedActivity, target_date: date
+) -> bool:
+    """Return True when a wearable activity occurred on target_date and is not micro-noise."""
+    if activity_local_date(act) != target_date:
+        return False
+    dur = act.duration_min
+    cal = act.calories
+    if dur is not None and dur < 10.0 and (cal is None or cal < 50.0):
+        return False
+    if dur is None and cal is not None and cal < 50.0:
+        return False
+    return True
+
+
+def filter_active_planned_today(
+    planned_items: Sequence[MealPlanItem],
+    meals: Sequence[MealLog],
+    profile: PersonProfile,
+    targets: TargetResult,
+    totals: DailyTotals,
+    *,
+    target_date: date,
+    today: date,
+    now_time: time | None = None,
+    auto_rebalanced: bool = False,
+) -> tuple[list[MealPlanItem], list[dict[str, Any]], dict[str, Any]]:
+    """Filter planned items for a date, hiding expired or budget-reached unlogged today slots.
+
+    Always preserves ``covered_by_log=True`` items and non-``PLANNED`` items so Diary
+    checkmarks and backward-compatible assertions remain intact at every hour.
+    """
+    logged_slots = extract_logged_slot_keys(list(meals))
+    configured_slots = profile.meal_slots or default_slots_for_language(profile.language)
+    is_today = target_date == today
+
+    raw_remaining_kcal = targets.target_kcal - totals.consumed.kcal
+    remaining_kcal = round(max(0.0, raw_remaining_kcal), 1)
+    budget_reached = is_today and (
+        raw_remaining_kcal < _BUDGET_REACHED_KCAL
+        or (
+            targets.target_kcal > 0.0
+            and raw_remaining_kcal <= _BUDGET_REACHED_PCT * targets.target_kcal
+        )
+    )
+
+    active_models: list[MealPlanItem] = []
+    active_payloads: list[dict[str, Any]] = []
+    expired_count = 0
+    budget_suppressed_count = 0
+
+    for item in planned_items:
+        is_planned = item.status == PlanItemStatus.PLANNED
+        covered = is_planned and normalize_text(item.meal_slot) in logged_slots
+
+        if is_today and is_planned and not covered:
+            if is_slot_expired_for_today(
+                item.meal_slot,
+                configured_slots,
+                now_time=now_time,
+                logged_slot_keys=logged_slots,
+            ):
+                expired_count += 1
+                continue
+            if budget_reached:
+                budget_suppressed_count += 1
+                continue
+
+        active_models.append(item)
+        item_dict = item.model_dump(mode="json")
+        item_dict["covered_by_log"] = covered
+        active_payloads.append(item_dict)
+
+    meta: dict[str, Any] = {
+        "expired_count": expired_count,
+        "budget_reached": budget_reached,
+        "budget_suppressed_count": budget_suppressed_count,
+        "auto_rebalanced": bool(auto_rebalanced and is_today),
+        "remaining_kcal": remaining_kcal,
+    }
+    return active_models, active_payloads, meta
 
 
 def _extract_event_date_str(raw_start: Any) -> str:
@@ -262,6 +448,49 @@ def _extract_event_date_str(raw_start: Any) -> str:
     else:
         val = raw_start or ""
     return str(val).strip()
+
+
+def _build_biometrics_payload(
+    *,
+    weight_kg: float,
+    weight_ema_kg: float | None,
+    weight_source: str,
+    weight_entity_id: str | None,
+    weight_entity_name: str | None,
+    weight_sensor_available: bool,
+    body_fat_pct: float | None,
+    body_fat_ema_pct: float | None,
+    body_fat_source: str,
+    body_fat_entity_id: str | None,
+    body_fat_entity_name: str | None,
+    body_fat_sensor_available: bool,
+) -> dict[str, Any]:
+    lean_mass_kg = (
+        round(weight_kg * (1.0 - body_fat_pct / 100.0), 1)
+        if body_fat_pct is not None and weight_kg > 0.0
+        else None
+    )
+    fat_mass_kg = (
+        round(weight_kg * (body_fat_pct / 100.0), 1)
+        if body_fat_pct is not None and weight_kg > 0.0
+        else None
+    )
+    return {
+        "weight_kg": weight_kg,
+        "weight_ema_kg": weight_ema_kg,
+        "weight_source": weight_source,
+        "weight_entity_id": weight_entity_id,
+        "weight_entity_name": weight_entity_name,
+        "weight_sensor_available": weight_sensor_available,
+        "body_fat_pct": body_fat_pct,
+        "body_fat_ema_pct": body_fat_ema_pct,
+        "body_fat_source": body_fat_source,
+        "body_fat_entity_id": body_fat_entity_id,
+        "body_fat_entity_name": body_fat_entity_name,
+        "body_fat_sensor_available": body_fat_sensor_available,
+        "lean_mass_kg": lean_mass_kg,
+        "fat_mass_kg": fat_mass_kg,
+    }
 
 
 class PersonNutritionCoordinator(DataUpdateCoordinator[PersonDashboardState]):
@@ -294,12 +523,32 @@ class PersonNutritionCoordinator(DataUpdateCoordinator[PersonDashboardState]):
             ]
             | None
         ) = None
+        self._history_cache_key: tuple[str, date] | None = None
+        self._history_past_snaps_28d: list[BiometricSnapshot] | None = None
+        self._history_past_snaps_fp: tuple[Any, ...] | None = None
+        self._history_intake_by_date: dict[date, float] | None = None
+        self._auto_rebalanced_date: date | None = None
 
     def invalidate_calendar_cache(self) -> None:
         """Clear cached workout calendar events so the next refresh fetches fresh data."""
         self._calendar_cache_key = None
         self._calendar_cache_ts = 0.0
         self._calendar_cache_value = None
+
+    def invalidate_history_cache(self) -> None:
+        """Clear cached 28-day biometric and intake history windows."""
+        self._history_cache_key = None
+        self._history_past_snaps_28d = None
+        self._history_past_snaps_fp = None
+        self._history_intake_by_date = None
+
+    def mark_auto_rebalanced(self, target_date: date) -> None:
+        """Record that intraday auto-rebalance adjusted planned items on target_date."""
+        self._auto_rebalanced_date = target_date
+
+    def was_auto_rebalanced(self, target_date: date) -> bool:
+        """Return True when intraday auto-rebalance adjusted planned items on target_date."""
+        return self._auto_rebalanced_date == target_date
 
     def setup_listeners(self) -> None:
         """Subscribe to mapped HA biometric entities and daily rollover timers."""
@@ -350,6 +599,7 @@ class PersonNutritionCoordinator(DataUpdateCoordinator[PersonDashboardState]):
             await self.async_persist_today_snapshot()
 
         async def _on_midnight(_now: object) -> None:
+            self.invalidate_history_cache()
             await self.async_request_refresh()
 
         self._unsubs.append(
@@ -372,6 +622,66 @@ class PersonNutritionCoordinator(DataUpdateCoordinator[PersonDashboardState]):
         """Cancel all state/time listeners and DataUpdateCoordinator refresh timers."""
         self._clear_listeners()
         await super().async_shutdown()
+
+    @staticmethod
+    def _snapshot_fingerprint(snap: BiometricSnapshot | None) -> tuple[Any, ...] | None:
+        if snap is None:
+            return None
+        return (
+            snap.snap_date,
+            snap.weight_kg,
+            snap.weight_ema_kg,
+            snap.body_fat_pct,
+            snap.body_fat_ema_pct,
+            snap.active_kcal,
+            snap.total_kcal,
+        )
+
+    async def _get_cached_past_snaps_28d(
+        self,
+        today: date,
+        latest_snap: BiometricSnapshot | None = None,
+    ) -> list[BiometricSnapshot]:
+        cache_key = (self.profile.person_id, today)
+        if self._history_cache_key != cache_key:
+            self._history_cache_key = cache_key
+            self._history_past_snaps_28d = None
+            self._history_past_snaps_fp = None
+            self._history_intake_by_date = None
+
+        if (
+            self._history_past_snaps_28d is not None
+            and latest_snap is not None
+            and latest_snap.snap_date < today
+            and self._snapshot_fingerprint(latest_snap) != self._history_past_snaps_fp
+        ):
+            self._history_past_snaps_28d = None
+
+        if self._history_past_snaps_28d is None:
+            snaps = await self.runtime.profile_repo.get_recent_biometric_snapshots(
+                self.profile.person_id, before_date=today, days=28
+            )
+            self._history_past_snaps_28d = snaps
+            self._history_past_snaps_fp = self._snapshot_fingerprint(
+                snaps[-1] if snaps else None
+            )
+        return self._history_past_snaps_28d
+
+    async def _get_cached_intake_28d(self, today: date) -> dict[date, float]:
+        cache_key = (self.profile.person_id, today)
+        if self._history_cache_key != cache_key:
+            self._history_cache_key = cache_key
+            self._history_past_snaps_28d = None
+            self._history_past_snaps_fp = None
+            self._history_intake_by_date = None
+        if self._history_intake_by_date is None:
+            win_start = today - timedelta(days=28)
+            win_end = today - timedelta(days=1)
+            macros_map = await self.runtime.meal_repo.get_daily_macros_range(
+                self.profile.person_id, win_start, win_end
+            )
+            self._history_intake_by_date = {d: m.kcal for d, m in macros_map.items()}
+        return self._history_intake_by_date
 
     async def _fetch_calendar_workouts(
         self, today: date
@@ -468,17 +778,19 @@ class PersonNutritionCoordinator(DataUpdateCoordinator[PersonDashboardState]):
         return flat, by_date
 
     async def _async_update_data(self) -> PersonDashboardState:
-        today = dt_util.now().date()
+        prev_state = self.data
+        local_now = dt_util.now()
+        today = local_now.date()
         latest_snap = await self.runtime.profile_repo.get_latest_biometric_snapshot(
             self.profile.person_id
         )
 
         mappings = self.profile.entity_mappings
-        live_weight = _read_weight_kg(self.hass, mappings.weight_entity)
-        live_bf = _read_percentage(self.hass, mappings.body_fat_entity)
-        live_active = _read_energy_kcal(self.hass, mappings.active_kcal_entity)
-        live_total = _read_energy_kcal(self.hass, mappings.total_kcal_entity)
-        live_steps = _read_steps(self.hass, mappings.steps_entity)
+        live_weight = read_weight_kg(self.hass, mappings.weight_entity)
+        live_bf = read_body_fat_pct(self.hass, mappings.body_fat_entity)
+        live_active = read_energy_kcal(self.hass, mappings.active_kcal_entity)
+        live_total = read_energy_kcal(self.hass, mappings.total_kcal_entity)
+        live_steps = read_steps(self.hass, mappings.steps_entity)
         recent_activities = _read_recent_activities(self.hass, mappings.activities_entity)
 
         if live_weight is not None:
@@ -513,96 +825,129 @@ class PersonNutritionCoordinator(DataUpdateCoordinator[PersonDashboardState]):
             body_fat_pct=body_fat_pct,
         )
 
-        past_snaps_28d = await self.runtime.profile_repo.get_recent_biometric_snapshots(
-            self.profile.person_id, before_date=today, days=28
-        )
-        prior_w_ema = next(
-            (s.weight_ema_kg for s in reversed(past_snaps_28d) if s.weight_ema_kg is not None),
-            None,
-        )
-        weight_ema_kg = (
-            latest_snap.weight_ema_kg
-            if latest_snap is not None and latest_snap.snap_date == today and latest_snap.weight_ema_kg is not None
-            else update_ema(prior_w_ema, weight_kg, alpha=0.12)
-        )
-        prior_bf_ema = next(
-            (
-                s.body_fat_ema_pct
-                for s in reversed(past_snaps_28d)
-                if s.body_fat_ema_pct is not None
-            ),
-            None,
-        )
-        if (
-            latest_snap is not None
-            and latest_snap.snap_date == today
-            and latest_snap.body_fat_ema_pct is not None
-        ):
-            body_fat_ema_pct: float | None = latest_snap.body_fat_ema_pct
-        elif body_fat_pct is not None:
-            body_fat_ema_pct = update_ema(prior_bf_ema, body_fat_pct, alpha=0.10)
-        else:
-            body_fat_ema_pct = prior_bf_ema
-
-        if self.profile.tdee_engine == TDEEEngineType.ADAPTIVE:
-            win_start = today - timedelta(days=28)
-            win_end = today - timedelta(days=1)
-            macros_map = await self.runtime.meal_repo.get_daily_macros_range(
-                self.profile.person_id, win_start, win_end
-            )
-            intake_by_date = {d: m.kcal for d, m in macros_map.items()}
-            prev_adaptive = await self.runtime.profile_repo.get_adaptive_state(
-                self.profile.person_id
-            )
-            tdee_res = calculate_adaptive_tdee(
-                bmr_kcal=bmr_kcal,
-                bmr_formula=bmr_formula,
-                activity_level=self.profile.activity_level,
-                past_snapshots=past_snaps_28d,
-                daily_intake_by_date=intake_by_date,
-                today_active_kcal=live_active,
-                today_total_kcal=live_total,
-                base_correction_factor=self.profile.wearable_correction_factor,
-                prev_adaptive_state=prev_adaptive,
-                today=today,
-            )
-            if tdee_res.adaptive_tdee_kcal is not None and (
-                prev_adaptive is None
-                or prev_adaptive.last_calibrated_date is None
-                or prev_adaptive.last_calibrated_date < today
+        if self.profile.tdee_engine == TDEEEngineType.STATIC:
+            if (
+                latest_snap is not None
+                and latest_snap.snap_date == today
+                and latest_snap.weight_ema_kg is not None
             ):
-                await self.runtime.profile_repo.upsert_adaptive_state(
-                    AdaptiveState(
-                        person_id=self.profile.person_id,
-                        last_calibrated_date=today,
-                        adaptive_tdee_kcal=tdee_res.adaptive_tdee_kcal,
-                        wearable_multiplier=(
-                            tdee_res.wearable_multiplier
-                            if tdee_res.wearable_multiplier is not None
-                            else self.profile.wearable_correction_factor
-                        ),
-                        confidence=tdee_res.adaptive_confidence or "medium",
-                    )
+                weight_ema_kg: float | None = latest_snap.weight_ema_kg
+            else:
+                prior_w_ema = (
+                    latest_snap.weight_ema_kg
+                    if latest_snap is not None
+                    else None
                 )
-        elif self.profile.tdee_engine == TDEEEngineType.WEARABLE_DYNAMIC:
-            past_snaps_7d = [
-                s for s in past_snaps_28d if s.snap_date >= today - timedelta(days=7)
-            ]
-            tdee_res = calculate_wearable_dynamic_tdee(
-                bmr_kcal=bmr_kcal,
-                bmr_formula=bmr_formula,
-                activity_level=self.profile.activity_level,
-                past_snapshots=past_snaps_7d,
-                today_active_kcal=live_active,
-                today_total_kcal=live_total,
-                correction_factor=self.profile.wearable_correction_factor,
-            )
-        else:
+                weight_ema_kg = update_ema(prior_w_ema, weight_kg, alpha=0.12)
+
+            if (
+                latest_snap is not None
+                and latest_snap.snap_date == today
+                and latest_snap.body_fat_ema_pct is not None
+            ):
+                body_fat_ema_pct: float | None = latest_snap.body_fat_ema_pct
+            else:
+                prior_bf_ema = (
+                    latest_snap.body_fat_ema_pct
+                    if latest_snap is not None
+                    else None
+                )
+                if body_fat_pct is not None:
+                    body_fat_ema_pct = update_ema(prior_bf_ema, body_fat_pct, alpha=0.10)
+                else:
+                    body_fat_ema_pct = prior_bf_ema
+
             tdee_res = calculate_static_tdee(
                 bmr_kcal=bmr_kcal,
                 bmr_formula=bmr_formula,
                 activity_level=self.profile.activity_level,
             )
+        else:
+            past_snaps_28d = await self._get_cached_past_snaps_28d(today, latest_snap)
+            prior_w_ema = next(
+                (
+                    s.weight_ema_kg
+                    for s in reversed(past_snaps_28d)
+                    if s.weight_ema_kg is not None
+                ),
+                None,
+            )
+            weight_ema_kg = (
+                latest_snap.weight_ema_kg
+                if latest_snap is not None
+                and latest_snap.snap_date == today
+                and latest_snap.weight_ema_kg is not None
+                else update_ema(prior_w_ema, weight_kg, alpha=0.12)
+            )
+            prior_bf_ema = next(
+                (
+                    s.body_fat_ema_pct
+                    for s in reversed(past_snaps_28d)
+                    if s.body_fat_ema_pct is not None
+                ),
+                None,
+            )
+            if (
+                latest_snap is not None
+                and latest_snap.snap_date == today
+                and latest_snap.body_fat_ema_pct is not None
+            ):
+                body_fat_ema_pct = latest_snap.body_fat_ema_pct
+            elif body_fat_pct is not None:
+                body_fat_ema_pct = update_ema(prior_bf_ema, body_fat_pct, alpha=0.10)
+            else:
+                body_fat_ema_pct = prior_bf_ema
+
+            if self.profile.tdee_engine == TDEEEngineType.ADAPTIVE:
+                intake_by_date = await self._get_cached_intake_28d(today)
+                prev_adaptive = await self.runtime.profile_repo.get_adaptive_state(
+                    self.profile.person_id
+                )
+                tdee_res = calculate_adaptive_tdee(
+                    bmr_kcal=bmr_kcal,
+                    bmr_formula=bmr_formula,
+                    activity_level=self.profile.activity_level,
+                    past_snapshots=past_snaps_28d,
+                    daily_intake_by_date=intake_by_date,
+                    today_active_kcal=live_active,
+                    today_total_kcal=live_total,
+                    base_correction_factor=self.profile.wearable_correction_factor,
+                    prev_adaptive_state=prev_adaptive,
+                    today=today,
+                )
+                if tdee_res.adaptive_tdee_kcal is not None and (
+                    prev_adaptive is None
+                    or prev_adaptive.last_calibrated_date is None
+                    or prev_adaptive.last_calibrated_date < today
+                ):
+                    await self.runtime.profile_repo.upsert_adaptive_state(
+                        AdaptiveState(
+                            person_id=self.profile.person_id,
+                            last_calibrated_date=today,
+                            adaptive_tdee_kcal=tdee_res.adaptive_tdee_kcal,
+                            wearable_multiplier=(
+                                tdee_res.wearable_multiplier
+                                if tdee_res.wearable_multiplier is not None
+                                else self.profile.wearable_correction_factor
+                            ),
+                            confidence=tdee_res.adaptive_confidence or "medium",
+                        )
+                    )
+            else:
+                past_snaps_7d = [
+                    s
+                    for s in past_snaps_28d
+                    if s.snap_date >= today - timedelta(days=7)
+                ]
+                tdee_res = calculate_wearable_dynamic_tdee(
+                    bmr_kcal=bmr_kcal,
+                    bmr_formula=bmr_formula,
+                    activity_level=self.profile.activity_level,
+                    past_snapshots=past_snaps_7d,
+                    today_active_kcal=live_active,
+                    today_total_kcal=live_total,
+                    correction_factor=self.profile.wearable_correction_factor,
+                )
 
         cal_workouts, cal_by_date = await self._fetch_calendar_workouts(today)
         today_workouts = await self.runtime.workout_repo.get_scheduled_for_date(
@@ -611,15 +956,26 @@ class PersonNutritionCoordinator(DataUpdateCoordinator[PersonDashboardState]):
         day_override = await self.runtime.workout_repo.get_override(
             self.profile.person_id, today
         )
+        today_activities = [
+            act
+            for act in recent_activities
+            if is_meaningful_activity_for_date(act, today)
+        ]
+
         if day_override is not None:
             is_training_day = day_override.is_training_day
-            training_day_source = "manual_on" if day_override.is_training_day else "manual_off"
+            training_day_source = (
+                "manual_on" if day_override.is_training_day else "manual_off"
+            )
         elif cal_by_date.get(today):
             is_training_day = True
             training_day_source = "calendar"
         elif today_workouts:
             is_training_day = True
             training_day_source = "schedule"
+        elif today_activities:
+            is_training_day = True
+            training_day_source = "activity"
         else:
             is_training_day = False
             training_day_source = "rest"
@@ -631,14 +987,51 @@ class PersonNutritionCoordinator(DataUpdateCoordinator[PersonDashboardState]):
             tdee_result=tdee_res,
             is_training_day=is_training_day,
         )
-        totals = await self.runtime.meal_repo.get_daily_totals(
-            self.profile.person_id, today
-        )
+
+        # Deterministic auto-rebalance when today flips from Rest -> Training Day
+        if (
+            prev_state is not None
+            and prev_state.today == today
+            and not prev_state.is_training_day
+            and is_training_day
+        ):
+            try:
+                rebal = await self.runtime.rebalancer_service.rebalance_intraday(
+                    self.profile,
+                    target_date=today,
+                    daily_targets=targets,
+                    allow_llm_swap=False,
+                    now_time=local_now.time(),
+                )
+                if rebal.updated_items:
+                    self.mark_auto_rebalanced(today)
+            except Exception as exc:  # noqa: BLE001
+                log_event(
+                    _LOGGER,
+                    logging.WARNING,
+                    "training_day_flip_auto_rebalance_failed",
+                    person_id=self.profile.person_id,
+                    error_type=type(exc).__name__,
+                )
+
         meals = await self.runtime.meal_repo.list_meals_for_date(
             self.profile.person_id, today
         )
+        totals = compute_daily_totals_from_meals(meals, today)
         planned_pairs = await self.runtime.plan_repo.get_plan_items_for_range(
             self.profile.person_id, today, today
+        )
+        raw_planned = [item for _, item in planned_pairs]
+        active_planned, _, planned_meta = filter_active_planned_today(
+            raw_planned,
+            meals,
+            self.profile,
+            targets,
+            totals,
+            target_date=today,
+            today=today,
+            now_time=local_now.time(),
+            auto_rebalanced=self.was_auto_rebalanced(today),
         )
 
         return PersonDashboardState(
@@ -653,7 +1046,7 @@ class PersonNutritionCoordinator(DataUpdateCoordinator[PersonDashboardState]):
             targets=targets,
             totals=totals,
             meals=meals,
-            planned_today=[item for _, item in planned_pairs],
+            planned_today=active_planned,
             latest_weight_kg=weight_kg,
             weight_source=weight_source,
             weight_entity_id=mappings.weight_entity or None,
@@ -673,6 +1066,257 @@ class PersonNutritionCoordinator(DataUpdateCoordinator[PersonDashboardState]):
             calendar_workouts=cal_workouts,
             calendar_workouts_by_date=cal_by_date,
             recent_activities=recent_activities,
+            planned_today_meta=planned_meta,
+        )
+
+    async def async_compute_date_context(
+        self, target_date: date
+    ) -> DateDashboardContext:
+        """Compute exact dashboard context for today or any historical/future date."""
+        if self.data is None:
+            await self.async_refresh()
+        state = self.data
+        local_now = dt_util.now()
+        today = state.today if state is not None else local_now.date()
+        is_today = target_date == today
+        mappings = self.profile.entity_mappings
+
+        if is_today and state is not None:
+            meals = await self.runtime.meal_repo.list_meals_for_date(
+                self.profile.person_id, today
+            )
+            totals = compute_daily_totals_from_meals(meals, today)
+            planned_pairs = await self.runtime.plan_repo.get_plan_items_for_range(
+                self.profile.person_id, today, today
+            )
+            raw_planned = [item for _, item in planned_pairs]
+            active_planned, planned_payload, planned_meta = filter_active_planned_today(
+                raw_planned,
+                meals,
+                self.profile,
+                state.targets,
+                totals,
+                target_date=today,
+                today=today,
+                now_time=local_now.time(),
+                auto_rebalanced=self.was_auto_rebalanced(today),
+            )
+            biometrics = _build_biometrics_payload(
+                weight_kg=state.weight_kg,
+                weight_ema_kg=state.weight_ema_kg,
+                weight_source=state.weight_source,
+                weight_entity_id=state.weight_entity_id,
+                weight_entity_name=state.weight_entity_name,
+                weight_sensor_available=state.weight_sensor_available,
+                body_fat_pct=state.body_fat_pct,
+                body_fat_ema_pct=state.body_fat_ema_pct,
+                body_fat_source=state.body_fat_source,
+                body_fat_entity_id=state.body_fat_entity_id,
+                body_fat_entity_name=state.body_fat_entity_name,
+                body_fat_sensor_available=state.body_fat_sensor_available,
+            )
+            workouts = {
+                "is_training_day": state.is_training_day,
+                "source": state.training_day_source,
+                "today_scheduled": [
+                    w.model_dump(mode="json") for w in state.today_workouts
+                ],
+                "today_calendar": [
+                    w.model_dump(mode="json")
+                    for w in state.calendar_workouts_by_date.get(today, [])
+                ],
+            }
+            return DateDashboardContext(
+                target_date=today,
+                today=today,
+                is_today=True,
+                tdee=state.tdee,
+                targets=state.targets,
+                meals=meals,
+                totals=totals,
+                planned_items=active_planned,
+                planned_payload=planned_payload,
+                planned_today_meta=planned_meta,
+                workouts=workouts,
+                biometrics=biometrics,
+                latest_weight_kg=state.latest_weight_kg,
+                is_training_day=state.is_training_day,
+                training_day_source=state.training_day_source,
+            )
+
+        snaps = await self.runtime.profile_repo.get_biometric_snapshots_range(
+            self.profile.person_id,
+            target_date - timedelta(days=90),
+            target_date,
+        )
+        day_snap = next(
+            (s for s in reversed(snaps) if s.snap_date == target_date), None
+        )
+        w_snap = next(
+            (s for s in reversed(snaps) if s.weight_kg is not None), None
+        )
+        w_ema_snap = next(
+            (s for s in reversed(snaps) if s.weight_ema_kg is not None), None
+        )
+        bf_snap = next(
+            (s for s in reversed(snaps) if s.body_fat_pct is not None), None
+        )
+        bf_ema_snap = next(
+            (s for s in reversed(snaps) if s.body_fat_ema_pct is not None), None
+        )
+
+        if w_snap is not None and w_snap.weight_kg is not None:
+            weight_kg = w_snap.weight_kg
+            weight_source = "snapshot"
+        else:
+            weight_kg = self.profile.initial_weight_kg
+            weight_source = "initial"
+        weight_ema_kg = w_ema_snap.weight_ema_kg if w_ema_snap is not None else None
+
+        if bf_snap is not None and bf_snap.body_fat_pct is not None:
+            body_fat_pct: float | None = bf_snap.body_fat_pct
+            body_fat_source = "snapshot"
+        elif self.profile.body_fat_pct is not None:
+            body_fat_pct = self.profile.body_fat_pct
+            body_fat_source = "profile"
+        else:
+            body_fat_pct = None
+            body_fat_source = "none"
+        body_fat_ema_pct = (
+            bf_ema_snap.body_fat_ema_pct if bf_ema_snap is not None else None
+        )
+
+        age_years = max(10, target_date.year - self.profile.birth_year)
+        bmr_kcal, bmr_formula = calculate_bmr(
+            weight_kg=weight_kg,
+            height_cm=self.profile.height_cm,
+            age_years=age_years,
+            sex=self.profile.sex,
+            body_fat_pct=body_fat_pct,
+        )
+        static_tdee = calculate_static_tdee(
+            bmr_kcal=bmr_kcal,
+            bmr_formula=bmr_formula,
+            activity_level=self.profile.activity_level,
+        )
+        if (
+            day_snap is not None
+            and day_snap.computed_tdee is not None
+            and day_snap.computed_tdee > 0.0
+        ):
+            tdee_res = TDEEResult(
+                tdee_kcal=round(day_snap.computed_tdee, 1),
+                bmr_kcal=round(bmr_kcal, 1),
+                bmr_formula=bmr_formula,
+                engine_used=self.profile.tdee_engine,
+                adaptive_tdee_kcal=day_snap.adaptive_tdee_kcal,
+                wearable_multiplier=day_snap.wearable_multiplier_used,
+                fallback_to_static=False,
+            )
+        else:
+            tdee_res = static_tdee
+
+        day_override = await self.runtime.workout_repo.get_override(
+            self.profile.person_id, target_date
+        )
+        day_scheduled = await self.runtime.workout_repo.get_scheduled_for_date(
+            self.profile.person_id, target_date
+        )
+        cal_for_day = (
+            list(state.calendar_workouts_by_date.get(target_date, []))
+            if state is not None
+            else []
+        )
+        acts_for_day = [
+            act
+            for act in (state.recent_activities if state is not None else [])
+            if is_meaningful_activity_for_date(act, target_date)
+        ]
+
+        if day_override is not None:
+            is_training_day = day_override.is_training_day
+            training_day_source = (
+                "manual_on" if day_override.is_training_day else "manual_off"
+            )
+        elif cal_for_day:
+            is_training_day = True
+            training_day_source = "calendar"
+        elif day_scheduled:
+            is_training_day = True
+            training_day_source = "schedule"
+        elif acts_for_day:
+            is_training_day = True
+            training_day_source = "activity"
+        else:
+            is_training_day = False
+            training_day_source = "rest"
+
+        targets = calculate_daily_targets(
+            profile=self.profile,
+            weight_kg=weight_kg,
+            body_fat_pct=body_fat_pct,
+            tdee_result=tdee_res,
+            is_training_day=is_training_day,
+        )
+
+        meals = await self.runtime.meal_repo.list_meals_for_date(
+            self.profile.person_id, target_date
+        )
+        totals = compute_daily_totals_from_meals(meals, target_date)
+        planned_pairs = await self.runtime.plan_repo.get_plan_items_for_range(
+            self.profile.person_id, target_date, target_date
+        )
+        raw_planned = [item for _, item in planned_pairs]
+        active_planned, planned_payload, planned_meta = filter_active_planned_today(
+            raw_planned,
+            meals,
+            self.profile,
+            targets,
+            totals,
+            target_date=target_date,
+            today=today,
+            now_time=None,
+            auto_rebalanced=False,
+        )
+
+        biometrics = _build_biometrics_payload(
+            weight_kg=weight_kg,
+            weight_ema_kg=weight_ema_kg,
+            weight_source=weight_source,
+            weight_entity_id=mappings.weight_entity or None,
+            weight_entity_name=_entity_friendly_name(self.hass, mappings.weight_entity),
+            weight_sensor_available=False,
+            body_fat_pct=body_fat_pct,
+            body_fat_ema_pct=body_fat_ema_pct,
+            body_fat_source=body_fat_source,
+            body_fat_entity_id=mappings.body_fat_entity or None,
+            body_fat_entity_name=_entity_friendly_name(
+                self.hass, mappings.body_fat_entity
+            ),
+            body_fat_sensor_available=False,
+        )
+        workouts = {
+            "is_training_day": is_training_day,
+            "source": training_day_source,
+            "today_scheduled": [w.model_dump(mode="json") for w in day_scheduled],
+            "today_calendar": [w.model_dump(mode="json") for w in cal_for_day],
+        }
+        return DateDashboardContext(
+            target_date=target_date,
+            today=today,
+            is_today=False,
+            tdee=tdee_res,
+            targets=targets,
+            meals=meals,
+            totals=totals,
+            planned_items=active_planned,
+            planned_payload=planned_payload,
+            planned_today_meta=planned_meta,
+            workouts=workouts,
+            biometrics=biometrics,
+            latest_weight_kg=weight_kg,
+            is_training_day=is_training_day,
+            training_day_source=training_day_source,
         )
 
     async def async_persist_today_snapshot(
@@ -681,7 +1325,9 @@ class PersonNutritionCoordinator(DataUpdateCoordinator[PersonDashboardState]):
         """Persist today's biometric values into SQLite (updating weight & BF EMA)."""
         state = self.data or await self._async_update_data()
         today = dt_util.now().date()
-        weight_val = override_weight_kg if override_weight_kg is not None else state.weight_kg
+        weight_val = (
+            override_weight_kg if override_weight_kg is not None else state.weight_kg
+        )
 
         past_snaps = await self.runtime.profile_repo.get_recent_biometric_snapshots(
             self.profile.person_id, before_date=today, days=30
@@ -693,7 +1339,11 @@ class PersonNutritionCoordinator(DataUpdateCoordinator[PersonDashboardState]):
         w_ema = update_ema(prev_w_ema, weight_val, alpha=0.12)
 
         prev_bf_ema = next(
-            (s.body_fat_ema_pct for s in reversed(past_snaps) if s.body_fat_ema_pct is not None),
+            (
+                s.body_fat_ema_pct
+                for s in reversed(past_snaps)
+                if s.body_fat_ema_pct is not None
+            ),
             None,
         )
         bf_ema = (

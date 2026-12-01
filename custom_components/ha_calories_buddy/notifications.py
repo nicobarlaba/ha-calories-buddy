@@ -30,6 +30,57 @@ def _parse_notify_service(raw: str | None) -> tuple[str, str] | None:
     return "notify", svc
 
 
+def _resolve_available_notify_service(
+    hass: HomeAssistant, profile: PersonProfile
+) -> tuple[str, str] | None:
+    raw_service = (profile.entity_mappings.notify_service or "").strip()
+    if not raw_service:
+        return None
+    parsed = _parse_notify_service(raw_service)
+    if (
+        parsed is None
+        or not parsed[0]
+        or not parsed[1]
+        or not hass.services.has_service(parsed[0], parsed[1])
+    ):
+        log_event(
+            _LOGGER,
+            logging.WARNING,
+            "notify_service_unavailable",
+            person_id=profile.person_id,
+            notify_service=raw_service,
+        )
+        return None
+    return parsed
+
+
+async def async_clear_meal_notification(
+    hass: HomeAssistant,
+    profile: PersonProfile,
+    log_id: str,
+) -> bool:
+    """Clear a previously dispatched Companion App meal notification by tag."""
+    resolved = _resolve_available_notify_service(hass, profile)
+    if resolved is None:
+        return False
+    domain, service_name = resolved
+    payload: dict[str, Any] = {
+        "message": "clear_notification",
+        "data": {"tag": f"ha_cb_{log_id}"},
+    }
+    try:
+        await hass.services.async_call(domain, service_name, payload, blocking=False)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log_event(
+            _LOGGER,
+            logging.WARNING,
+            "actionable_notify_clear_failed",
+            error_type=type(exc).__name__,
+        )
+        return False
+
+
 async def async_send_meal_notification(
     hass: HomeAssistant,
     profile: PersonProfile,
@@ -37,18 +88,21 @@ async def async_send_meal_notification(
     *,
     needs_confirmation: bool,
     warnings: list[str] | None = None,
+    click_url: str | None = None,
 ) -> bool:
     """Dispatch a Companion App actionable notification for a newly logged meal."""
-    parsed = _parse_notify_service(profile.entity_mappings.notify_service)
-    if parsed is None:
+    resolved = _resolve_available_notify_service(hass, profile)
+    if resolved is None:
         return False
-    domain, service_name = parsed
-    if not hass.services.has_service(domain, service_name):
-        return False
+    domain, service_name = resolved
 
     lang = profile.language or "en"
     kcal = round(meal_log.total_macros.kcal)
     items_txt = ", ".join(it.display_name for it in meal_log.items[:4])
+    if len(meal_log.items) > 4:
+        extra = len(meal_log.items) - 4
+        items_txt += f" (+{extra} altri)" if lang == "it" else f" (+{extra} more)"
+
     title = (
         f"Calories Buddy ({profile.display_name}) — Conferma Pasto"
         if needs_confirmation and lang == "it"
@@ -75,7 +129,10 @@ async def async_send_meal_notification(
             },
         ]
     else:
-        message = f"{meal_log.meal_slot}: {items_txt or ''} — {kcal} kcal (P {round(meal_log.total_macros.protein_g)}g)".strip()
+        message = (
+            f"{meal_log.meal_slot}: {items_txt or ''} — {kcal} kcal "
+            f"(P {round(meal_log.total_macros.protein_g)}g)"
+        ).strip()
         actions = [
             {
                 "action": f"{ACTION_UNDO_PREFIX}{meal_log.log_id}",
@@ -84,13 +141,19 @@ async def async_send_meal_notification(
             }
         ]
 
+    data_block: dict[str, Any] = {
+        "tag": f"ha_cb_{meal_log.log_id}",
+        "actions": actions,
+    }
+    clean_url = (click_url or "").strip()
+    if clean_url:
+        data_block["clickAction"] = clean_url
+        data_block["url"] = clean_url
+
     payload: dict[str, Any] = {
         "title": title,
         "message": message,
-        "data": {
-            "tag": f"ha_cb_{meal_log.log_id}",
-            "actions": actions,
-        },
+        "data": data_block,
     }
     try:
         await hass.services.async_call(domain, service_name, payload, blocking=False)
@@ -109,6 +172,14 @@ def async_register_notification_listener(hass: HomeAssistant) -> Callable[[], No
     """Listen for mobile_app_notification_action events targeting Calories Buddy meals."""
 
     async def _handle_action(event: Event) -> None:
+        from custom_components.ha_calories_buddy.actions.context import (
+            ResourceNotFoundError,
+        )
+        from custom_components.ha_calories_buddy.actions.meals import (
+            async_confirm_meal,
+            async_delete_meal,
+        )
+
         action = str(event.data.get("action") or "").strip()
         if not action:
             return
@@ -123,14 +194,22 @@ def async_register_notification_listener(hass: HomeAssistant) -> Callable[[], No
                 return
             person_rt = runtime.persons.get(meal.person_id)
             if person_rt is not None:
-                await runtime.logging_service.confirm_pending_meal(
-                    person_rt.profile, log_id, promote_to_vault=False
-                )
+                try:
+                    await async_confirm_meal(
+                        runtime,
+                        person_rt,
+                        log_id=log_id,
+                        promote_to_vault=False,
+                        reason="notify_confirm_meal",
+                    )
+                except ResourceNotFoundError:
+                    return
+                await async_clear_meal_notification(hass, person_rt.profile, log_id)
             else:
                 await runtime.meal_repo.confirm_meal(meal.person_id, log_id)
-            await runtime.async_notify_person_updated(
-                meal.person_id, "notify_confirm_meal"
-            )
+                await runtime.async_notify_person_updated(
+                    meal.person_id, "notify_confirm_meal"
+                )
             log_event(
                 _LOGGER,
                 logging.INFO,
@@ -150,11 +229,27 @@ def async_register_notification_listener(hass: HomeAssistant) -> Callable[[], No
             meal = await runtime.meal_repo.get_meal_log(log_id)
             if meal is None:
                 return
-            deleted = await runtime.meal_repo.soft_delete_meal(meal.person_id, log_id)
-            if deleted:
-                await runtime.async_notify_person_updated(
-                    meal.person_id, "notify_delete_meal"
+            person_rt = runtime.persons.get(meal.person_id)
+            if person_rt is not None:
+                deleted = await async_delete_meal(
+                    runtime,
+                    person_rt,
+                    log_id=log_id,
+                    reason="notify_delete_meal",
                 )
+                if deleted:
+                    await async_clear_meal_notification(
+                        hass, person_rt.profile, log_id
+                    )
+            else:
+                deleted = await runtime.meal_repo.soft_delete_meal(
+                    meal.person_id, log_id
+                )
+                if deleted:
+                    await runtime.async_notify_person_updated(
+                        meal.person_id, "notify_delete_meal"
+                    )
+            if deleted:
                 log_event(
                     _LOGGER,
                     logging.INFO,

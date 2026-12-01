@@ -23,6 +23,12 @@ from custom_components.ha_calories_buddy.core.physiology.trends import (
     build_trends_summary,
 )
 from custom_components.ha_calories_buddy.runtime import DomainRuntime, PersonRuntimeData
+from custom_components.ha_calories_buddy.units_ha import (
+    convert_body_fat_pct,
+    convert_energy_to_kcal,
+    convert_steps,
+    convert_weight_to_kg,
+)
 
 _LOGGER = get_logger(__name__)
 
@@ -41,33 +47,19 @@ def normalize_trends_days(raw_days: int) -> int:
 
 
 def _convert_weight_value(val: float, unit: str | None = None) -> float | None:
-    u = (unit or "").strip().lower()
-    kg = val * 0.45359237 if u in ("lb", "lbs") else val
-    return round(kg, 2) if 20.0 <= kg <= 350.0 else None
+    return convert_weight_to_kg(val, unit, enforce_bounds=True)
 
 
 def _convert_body_fat_value(val: float, _unit: str | None = None) -> float | None:
-    return round(val, 1) if 3.0 <= val <= 65.0 else None
+    return convert_body_fat_pct(val, _unit)
 
 
 def _convert_energy_value(val: float, unit: str | None = None) -> float | None:
-    u = (unit or "").strip().lower()
-    if u in ("kj", "kilojoule", "kilojoules"):
-        kcal = val / 4.184
-    elif u in ("mj",):
-        kcal = (val * 1000.0) / 4.184
-    elif u in ("wh",):
-        kcal = val * 0.860421
-    elif u in ("kwh",):
-        kcal = val * 860.421
-    else:
-        kcal = val
-    return round(kcal, 1) if 0.0 <= kcal <= 15000.0 else None
+    return convert_energy_to_kcal(val, unit, enforce_bounds=True)
 
 
 def _convert_steps_value(val: float, _unit: str | None = None) -> int | None:
-    iv = int(round(val))
-    return iv if 0 <= iv <= 200000 else None
+    return convert_steps(val, _unit, enforce_bounds=True)
 
 
 def _resolve_unit_sensitive_entity(
@@ -637,6 +629,7 @@ async def async_ensure_biometrics_backfilled(
         if complete:
             person_rt.backfilled_days = target_days
         if written > 0 or emas_updated > 0:
+            person_rt.coordinator.invalidate_history_cache()
             await person_rt.coordinator.async_refresh()
         return written
 

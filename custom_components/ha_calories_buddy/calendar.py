@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import date, datetime, time, timedelta
 
 from homeassistant.components.calendar import CalendarEntity, CalendarEvent
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from custom_components.ha_calories_buddy.const import CONF_PERSON_ID, DOMAIN, VERSION
+from custom_components.ha_calories_buddy.const import CONF_PERSON_ID, DOMAIN
 from custom_components.ha_calories_buddy.coordinator import PersonNutritionCoordinator
+from custom_components.ha_calories_buddy.core.logging import get_logger, log_event
 from custom_components.ha_calories_buddy.core.models import (
     MealLog,
     MealLogItem,
@@ -31,7 +31,10 @@ from custom_components.ha_calories_buddy.core.planner.slot_resolver import (
     slot_approx_minutes,
 )
 from custom_components.ha_calories_buddy.core.storage.seeder import normalize_text
+from custom_components.ha_calories_buddy.entity import CaloriesBuddyEntity
 from custom_components.ha_calories_buddy.runtime import DomainRuntime
+
+_LOGGER = get_logger(__name__)
 
 CALENDAR_COLOR_PALETTE = [
     "#03a9f4",
@@ -162,8 +165,14 @@ def _planned_to_calendar_event(
                 if lbl not in ing.name.lower():
                     state_hint = f" ({lbl})"
             desc_lines.append(f"- {ing.name}{state_hint}: {ing.grams:g} g")
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        log_event(
+            _LOGGER,
+            logging.WARNING,
+            "calendar_plan_ingredients_parse_failed",
+            plan_item_id=item.plan_item_id,
+            error_type=type(exc).__name__,
+        )
 
     return CalendarEvent(
         start=local_start,
@@ -196,12 +205,9 @@ async def async_setup_entry(
     async_add_entities([CaloriesBuddyCalendarEntity(person_rt.coordinator, color)])
 
 
-class CaloriesBuddyCalendarEntity(
-    CoordinatorEntity[PersonNutritionCoordinator], CalendarEntity
-):
+class CaloriesBuddyCalendarEntity(CaloriesBuddyEntity, CalendarEntity):
     """Per-person CalendarEntity showing logged meals, planned menus, and daily summaries."""
 
-    _attr_has_entity_name = True
     _attr_translation_key = "nutrition"
 
     def __init__(
@@ -210,16 +216,8 @@ class CaloriesBuddyCalendarEntity(
         initial_color: str,
     ) -> None:
         super().__init__(coordinator)
-        person = coordinator.profile
-        self._attr_unique_id = f"{person.person_id}_nutrition_calendar"
+        self._attr_unique_id = f"{coordinator.profile.person_id}_nutrition_calendar"
         self._attr_initial_color = initial_color
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, person.person_id)},
-            name=f"Calories Buddy — {person.display_name}",
-            manufacturer="ha-calories-buddy",
-            model="Personal Dietitian Profile",
-            sw_version=VERSION,
-        )
 
     @property
     def event(self) -> CalendarEvent | None:

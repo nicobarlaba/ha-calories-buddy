@@ -86,6 +86,7 @@ class PersonRuntimeData:
     coordinator: PersonNutritionCoordinator
     backfilled_days: int = 0
     backfill_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    llm_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 @dataclass
@@ -121,6 +122,107 @@ class DomainRuntime:
     notify_action_unsub: Callable[[], None] | None = None
     stop_unsub: Callable[[], None] | None = None
 
+    @classmethod
+    def create(
+        cls,
+        hass: HomeAssistant,
+        db: Database,
+        session: aiohttp.ClientSession,
+        *,
+        usda_api_key: str | None = None,
+    ) -> DomainRuntime:
+        """Build repositories, providers, and core services once with late-bound getters."""
+        runtime_box: list[DomainRuntime] = []
+
+        def _get_global_notes() -> str:
+            if runtime_box and runtime_box[0].hub is not None:
+                return runtime_box[0].hub.global_baseline_notes
+            return ""
+
+        def _get_llm_client(profile: PersonProfile) -> LLMClient | None:
+            if not runtime_box:
+                return None
+            return runtime_box[0].get_effective_llm_client(profile)
+
+        food_repo = FoodRepository(db)
+        meal_repo = MealRepository(db)
+        profile_repo = ProfileRepository(db)
+        preference_repo = PreferenceRepository(db)
+        plan_repo = MealPlanRepository(db)
+        recipe_repo = RecipeRepository(db)
+        shopping_repo = ShoppingRepository(db)
+        workout_repo = WorkoutRepository(db)
+        preference_engine = PreferenceEngine(
+            preference_repo,
+            meal_repo,
+            global_notes_getter=_get_global_notes,
+        )
+        off_provider = OpenFoodFactsProvider(session)
+        usda_provider = USDAProvider(session, api_key=usda_api_key)
+        resolver = FoodResolver(
+            food_repo=food_repo,
+            off_provider=off_provider,
+            usda_provider=usda_provider,
+        )
+        logging_service = MealLoggingService(
+            meal_repo=meal_repo,
+            food_repo=food_repo,
+            resolver=resolver,
+            llm_client_getter=_get_llm_client,
+        )
+        planner_service = MealPlannerService(
+            plan_repo=plan_repo,
+            meal_repo=meal_repo,
+            preference_engine=preference_engine,
+            resolver=resolver,
+            llm_client_getter=_get_llm_client,
+            recipe_repo=recipe_repo,
+        )
+        rebalancer_service = MealRebalancerService(
+            plan_repo=plan_repo,
+            meal_repo=meal_repo,
+            resolver=resolver,
+            planner_service=planner_service,
+        )
+        recipe_service = RecipeService(
+            recipe_repo=recipe_repo,
+            food_repo=food_repo,
+            resolver=resolver,
+            llm_client_getter=_get_llm_client,
+        )
+        shopping_service = ShoppingListService(
+            plan_repo=plan_repo,
+            meal_repo=meal_repo,
+            food_repo=food_repo,
+            shopping_repo=shopping_repo,
+            preference_engine=preference_engine,
+        )
+
+        runtime = cls(
+            hass=hass,
+            db=db,
+            food_repo=food_repo,
+            meal_repo=meal_repo,
+            profile_repo=profile_repo,
+            preference_repo=preference_repo,
+            plan_repo=plan_repo,
+            recipe_repo=recipe_repo,
+            shopping_repo=shopping_repo,
+            workout_repo=workout_repo,
+            preference_engine=preference_engine,
+            session=session,
+            off_provider=off_provider,
+            usda_provider=usda_provider,
+            resolver=resolver,
+            logging_service=logging_service,
+            planner_service=planner_service,
+            rebalancer_service=rebalancer_service,
+            recipe_service=recipe_service,
+            shopping_service=shopping_service,
+        )
+        runtime_box.append(runtime)
+        return runtime
+
     def get_effective_llm_config(self, profile: PersonProfile) -> LLMConfig:
         """Resolve per-person LLM override or fall back to Hub default."""
         person_rt = self.persons.get(profile.person_id)
@@ -152,55 +254,21 @@ class DomainRuntime:
         reason: str,
         *,
         refresh_coordinator: bool = True,
+        non_blocking_refresh: bool = False,
     ) -> None:
         """Optionally refresh coordinator state and broadcast a live UI update event."""
         if refresh_coordinator:
             person_rt = self.persons.get(person_id)
             if person_rt is not None:
-                await person_rt.coordinator.async_refresh()
+                if non_blocking_refresh:
+                    self.hass.async_create_task(person_rt.coordinator.async_refresh())
+                else:
+                    await person_rt.coordinator.async_refresh()
         self.hass.bus.async_fire(
             EVENT_DATA_UPDATED,
             {"person_id": person_id, "reason": reason},
         )
 
     def update_usda_api_key(self, api_key: str | None) -> None:
-        """Refresh the USDA provider and dependent services when Hub options change."""
-        self.usda_provider = USDAProvider(self.session, api_key=api_key)
-        self.resolver = FoodResolver(
-            food_repo=self.food_repo,
-            off_provider=self.off_provider,
-            usda_provider=self.usda_provider,
-        )
-        self.logging_service = MealLoggingService(
-            meal_repo=self.meal_repo,
-            food_repo=self.food_repo,
-            resolver=self.resolver,
-            llm_client_getter=self.get_effective_llm_client,
-        )
-        self.planner_service = MealPlannerService(
-            plan_repo=self.plan_repo,
-            meal_repo=self.meal_repo,
-            preference_engine=self.preference_engine,
-            resolver=self.resolver,
-            llm_client_getter=self.get_effective_llm_client,
-            recipe_repo=self.recipe_repo,
-        )
-        self.rebalancer_service = MealRebalancerService(
-            plan_repo=self.plan_repo,
-            meal_repo=self.meal_repo,
-            resolver=self.resolver,
-            planner_service=self.planner_service,
-        )
-        self.recipe_service = RecipeService(
-            recipe_repo=self.recipe_repo,
-            food_repo=self.food_repo,
-            resolver=self.resolver,
-            llm_client_getter=self.get_effective_llm_client,
-        )
-        self.shopping_service = ShoppingListService(
-            plan_repo=self.plan_repo,
-            meal_repo=self.meal_repo,
-            food_repo=self.food_repo,
-            shopping_repo=self.shopping_repo,
-            preference_engine=self.preference_engine,
-        )
+        """Update the USDA provider API key in-place without rebuilding services."""
+        self.usda_provider.set_api_key(api_key)

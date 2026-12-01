@@ -13,15 +13,14 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from custom_components.ha_calories_buddy.const import CONF_PERSON_ID, DOMAIN, VERSION
+from custom_components.ha_calories_buddy.const import CONF_PERSON_ID, DOMAIN
 from custom_components.ha_calories_buddy.coordinator import (
     PersonDashboardState,
     PersonNutritionCoordinator,
 )
+from custom_components.ha_calories_buddy.entity import CaloriesBuddyEntity
 from custom_components.ha_calories_buddy.runtime import DomainRuntime
 
 
@@ -43,6 +42,9 @@ def _slot_breakdown_attrs(state: PersonDashboardState) -> dict[str, Any]:
                 "carbs_g": m.carbs_g,
                 "fat_g": m.fat_g,
                 "fiber_g": m.fiber_g or 0.0,
+                "sugars_g": (
+                    round(m.sugars_g, 1) if m.sugars_g is not None else None
+                ),
             }
             for slot, m in state.totals.by_slot.items()
         },
@@ -106,6 +108,11 @@ SENSOR_DESCRIPTIONS: tuple[CaloriesBuddySensorDescription, ...] = (
         attrs_fn=lambda s: {
             "target_g": round(s.targets.carbs_g, 1),
             "remaining_g": round(s.targets.carbs_g - s.totals.consumed.carbs_g, 1),
+            "sugars_g": (
+                round(s.totals.consumed.sugars_g, 1)
+                if s.totals.consumed.sugars_g is not None
+                else None
+            ),
         },
     ),
     CaloriesBuddySensorDescription(
@@ -205,13 +212,25 @@ async def async_setup_entry(
     )
 
 
-class CaloriesBuddySensor(
-    CoordinatorEntity[PersonNutritionCoordinator], SensorEntity
-):
+class CaloriesBuddySensor(CaloriesBuddyEntity, SensorEntity):
     """Sensor exposing daily nutritional telemetry for one person."""
 
     entity_description: CaloriesBuddySensorDescription
-    _attr_has_entity_name = True
+    _unrecorded_attributes = frozenset(
+        {
+            "by_slot",
+            "safety_warnings",
+            "bmr_formula",
+            "fallback_engine",
+            "fallback_to_static",
+            "days_used",
+            "adaptive_confidence",
+            "adaptive_window_days",
+            "logged_days_in_window",
+            "weigh_ins_in_window",
+            "two_compartment_used",
+        }
+    )
 
     def __init__(
         self,
@@ -220,15 +239,7 @@ class CaloriesBuddySensor(
     ) -> None:
         super().__init__(coordinator)
         self.entity_description = description
-        person = coordinator.profile
-        self._attr_unique_id = f"{person.person_id}_{description.key}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, person.person_id)},
-            name=f"Calories Buddy — {person.display_name}",
-            manufacturer="ha-calories-buddy",
-            model="Personal Dietitian Profile",
-            sw_version=VERSION,
-        )
+        self._attr_unique_id = f"{coordinator.profile.person_id}_{description.key}"
 
     @property
     def native_value(self) -> float | int | None:
@@ -237,9 +248,10 @@ class CaloriesBuddySensor(
             return None
         return self.entity_description.value_fn(self.coordinator.data)
 
-    @property
-    def extra_state_attributes(self) -> dict[str, Any] | None:
-        """Return optional extra state attributes."""
-        if self.coordinator.data is None or self.entity_description.attrs_fn is None:
+    def _compute_extra_state_attributes(
+        self, state: PersonDashboardState
+    ) -> dict[str, Any] | None:
+        """Compute optional extra state attributes for the active sensor."""
+        if self.entity_description.attrs_fn is None:
             return None
-        return self.entity_description.attrs_fn(self.coordinator.data)
+        return self.entity_description.attrs_fn(state)
