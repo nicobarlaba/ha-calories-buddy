@@ -65,6 +65,11 @@ log_meal_item:
       name: Meal Slot (optional)
       selector:
         text:
+    date:
+      name: Date (YYYY-MM-DD, optional)
+      description: Optional calendar date for historical logging (defaults to today).
+      selector:
+        text:
     person:
       name: Person (optional)
       selector:
@@ -123,6 +128,7 @@ update_meal_item:
             - raw
             - cooked
             - ready_to_eat
+            - unspecified
     food_id:
       name: Replacement Food ID (optional)
       selector:
@@ -251,9 +257,140 @@ lookup_barcode:
       selector:
         text:
 
+save_food:
+  name: Save Food to Vault
+  description: Create or update a Global Food Vault entry or per-person food override, including sugars and custom portions.
+  fields:
+    name:
+      name: Food Name
+      required: true
+      selector:
+        text:
+    kcal_per_100g:
+      name: Calories (kcal per 100g)
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 2000
+          step: 0.1
+          unit_of_measurement: kcal
+    protein_g_per_100g:
+      name: Protein (g per 100g)
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 0.1
+          unit_of_measurement: g
+    carbs_g_per_100g:
+      name: Carbohydrates (g per 100g)
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 0.1
+          unit_of_measurement: g
+    fat_g_per_100g:
+      name: Fat (g per 100g)
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 0.1
+          unit_of_measurement: g
+    fiber_g_per_100g:
+      name: Fiber (g per 100g, optional)
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 0.1
+          unit_of_measurement: g
+    sugars_g_per_100g:
+      name: Sugars (g per 100g, optional)
+      description: Optional sugars subset of carbohydrates per 100g.
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 0.1
+          unit_of_measurement: g
+    food_id:
+      name: Existing Food ID (optional)
+      description: Required when updating an existing global food or saving a per-person override.
+      selector:
+        text:
+    brand:
+      name: Brand (optional)
+      selector:
+        text:
+    barcode_ean:
+      name: Barcode EAN/UPC (optional)
+      selector:
+        text:
+    category:
+      name: Category
+      default: other
+      selector:
+        text:
+    preparation_state:
+      name: Preparation State
+      default: ready_to_eat
+      selector:
+        select:
+          options:
+            - raw
+            - cooked
+            - ready_to_eat
+            - unspecified
+    yield_factor:
+      name: Cooking Yield Factor (optional)
+      selector:
+        number:
+          min: 0.1
+          max: 10.0
+          step: 0.05
+    verified:
+      name: Verified Nutrition Label
+      default: true
+      selector:
+        boolean:
+    scope:
+      name: Scope
+      default: global
+      selector:
+        select:
+          options:
+            - global
+            - person
+    preferred_alias:
+      name: Preferred Alias (optional)
+      description: Personal display alias when saving a per-person override.
+      selector:
+        text:
+    custom_portions:
+      name: Custom Portions (optional)
+      description: 'Optional mapping of unit names to gram weights (e.g. {"slice": 35, "cup": 240}).'
+      selector:
+        object:
+    merge_custom_portions:
+      name: Merge Custom Portions
+      description: When true, merge incoming custom_portions with existing saved portions instead of replacing them.
+      default: false
+      selector:
+        boolean:
+    person:
+      name: Person (optional)
+      selector:
+        text:
+
 log_weight:
   name: Log Body Weight
-  description: Record today's body weight (kg) and update biometric snapshot.
+  description: Record body weight (kg) for today or a historical date and update biometric snapshots and EMAs.
   fields:
     weight_kg:
       name: Weight (kg)
@@ -264,6 +401,11 @@ log_weight:
           max: 350
           step: 0.1
           unit_of_measurement: kg
+    date:
+      name: Date (YYYY-MM-DD, optional)
+      description: Optional calendar date for historical weigh-ins (defaults to today; future dates are rejected).
+      selector:
+        text:
     person:
       name: Person (optional)
       selector:
