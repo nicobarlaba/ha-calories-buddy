@@ -24,7 +24,11 @@ class EstimatedFoodSchema(BaseModel):
     name: str
     category: str = Field(
         default="other",
-        description="rice, pasta, grains, legumes, oats, poultry, red_meat, fish, dairy, egg, bread, oil, vegetables, fruit, nuts, snack, beverage, other",
+        description=(
+            "rice, pasta, grains, legumes, oats, poultry, red_meat, fish, "
+            "dairy, egg, bread, oil, vegetables, fruit, nuts, snack, "
+            "beverage, pizza, prepared_meal, bakery, other"
+        ),
     )
     preparation_state: PreparationState = PreparationState.READY_TO_EAT
     kcal_per_100g: float = Field(ge=0.0, le=950.0)
@@ -32,6 +36,7 @@ class EstimatedFoodSchema(BaseModel):
     carbs_g_per_100g: float = Field(ge=0.0, le=100.0)
     fat_g_per_100g: float = Field(ge=0.0, le=100.0)
     fiber_g_per_100g: float | None = Field(default=None, ge=0.0, le=100.0)
+    sugars_g_per_100g: float | None = Field(default=None, ge=0.0, le=100.0)
 
 
 def build_food_estimate_prompts(
@@ -45,6 +50,8 @@ def build_food_estimate_prompts(
         "You are an evidence-based nutritional database assistant. "
         "Estimate accurate macronutrients PER 100g (using EU available-carbohydrate labeling) "
         "for the requested food item in the requested preparation state. "
+        "Provide `sugars_g_per_100g` as the sugar sub-quota inside carbohydrates "
+        "(`sugars_g_per_100g <= carbs_g_per_100g`; never double-count sugars in calories). "
         "Ensure calories satisfy ~4*P + 4*C + 9*F + 2*Fiber."
     )
     brand_part = f" (Brand: {brand})" if brand else ""
@@ -70,6 +77,11 @@ def schema_to_estimated_food(
         fiber_g=(
             round(estimated.fiber_g_per_100g, 1)
             if estimated.fiber_g_per_100g is not None
+            else None
+        ),
+        sugars_g=(
+            round(min(estimated.sugars_g_per_100g, estimated.carbs_g_per_100g), 1)
+            if estimated.sugars_g_per_100g is not None
             else None
         ),
     )

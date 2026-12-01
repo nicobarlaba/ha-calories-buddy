@@ -38,6 +38,45 @@ _DEFAULT_HIT_TTL_S = 900.0
 _DEFAULT_NEGATIVE_TTL_S = 300.0
 _DEFAULT_RATE_LIMIT_RPM = 10.0
 _DEFAULT_BACKOFF_BASE_S = 0.4
+_MAX_PORTION_GRAMS = 5000.0
+
+_OFF_FIELDS = (
+    "code,product_name,product_name_it,product_name_en,brands,"
+    "nutriments,serving_quantity,serving_size,product_quantity,"
+    "product_quantity_unit,quantity,categories_tags"
+)
+
+_MULTIPACK_RE = re.compile(
+    r"(\d+)\s*[x×\*]\s*(\d+(?:[.,]\d+)?)\s*(kg|g|gr|ml|cl|lt|l)\b",
+    re.IGNORECASE,
+)
+_WEIGHT_RE = re.compile(
+    r"(\d+(?:[.,]\d+)?)\s*(kg|g|gr|ml|cl|lt|l)\b",
+    re.IGNORECASE,
+)
+
+_BEVERAGE_EXCLUDE_TOKENS = frozenset({"aceto", "vinegar", "lievito", "yeast"})
+_BEVERAGE_NAME_TOKENS = frozenset(
+    {
+        "birra",
+        "birre",
+        "beer",
+        "beers",
+        "vino",
+        "vini",
+        "wine",
+        "wines",
+        "prosecco",
+        "cola",
+        "aranciata",
+        "succo",
+        "succhi",
+        "juice",
+        "juices",
+        "cappuccino",
+        "spritz",
+    }
+)
 
 
 class _CacheMissType:
@@ -117,17 +156,142 @@ class _AsyncTokenBucket:
 def _to_float(value: Any) -> float | None:
     if value is None or isinstance(value, bool):
         return None
+    raw = value.strip().replace(",", ".") if isinstance(value, str) else value
     try:
-        num = float(value)
+        num = float(raw)
         return num if num >= 0.0 else None
     except (TypeError, ValueError):
         return None
+
+
+def _convert_unit_to_grams(
+    value: float, unit: str, category: str
+) -> float | None:
+    """Convert an OFF quantity value + unit into grams within sanity bounds."""
+    if value <= 0.0:
+        return None
+    clean_unit = unit.strip().lower().rstrip(".")
+    density = 0.92 if category == "oil" else 1.0
+    if clean_unit in ("g", "gr", "gram", "grams"):
+        grams = value
+    elif clean_unit == "kg":
+        grams = value * 1000.0
+    elif clean_unit == "ml":
+        grams = value * density
+    elif clean_unit == "cl":
+        grams = value * 10.0 * density
+    elif clean_unit in ("l", "lt"):
+        grams = value * 1000.0 * density
+    else:
+        return None
+    if grams <= 0.0 or grams > _MAX_PORTION_GRAMS:
+        return None
+    return round(grams, 1)
+
+
+def _parse_weight_grams(raw: Any, category: str) -> float | None:
+    """Parse a single weight/volume token (e.g. '330 g', '33 cl', '1 bar (45 g)')."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    match = _WEIGHT_RE.search(raw)
+    if match is None:
+        return None
+    val = _to_float(match.group(1))
+    if val is None:
+        return None
+    return _convert_unit_to_grams(val, match.group(2), category)
+
+
+def _parse_multipack_grams(
+    raw: Any, category: str
+) -> tuple[float | None, float | None]:
+    """Parse multipack declarations like '2 x 125g' -> (single_unit_g, total_pack_g)."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None, None
+    match = _MULTIPACK_RE.search(raw)
+    if match is None:
+        return None, None
+    count = int(match.group(1))
+    if count < 2:
+        return None, None
+    unit_val = _to_float(match.group(2))
+    if unit_val is None:
+        return None, None
+    unit_g = _convert_unit_to_grams(unit_val, match.group(3), category)
+    if unit_g is None:
+        return None, None
+    total_raw = unit_g * count
+    total_g = round(total_raw, 1) if total_raw <= _MAX_PORTION_GRAMS else None
+    return unit_g, total_g
 
 
 def _infer_category_and_state(
     name: str, tags: list[str]
 ) -> tuple[str, PreparationState]:
     joined = " ".join(tags).lower() + " " + name.lower()
+    norm_joined = normalize_text(joined)
+    tokens = frozenset(norm_joined.split())
+
+    if "en:pizzas" in joined or any(
+        k in norm_joined for k in ("pizza", "pinsa", "calzone")
+    ):
+        return "pizza", PreparationState.READY_TO_EAT
+    if any(
+        t in joined for t in ("en:viennoiseries", "en:pastries", "en:croissants")
+    ) or any(
+        k in norm_joined
+        for k in (
+            "cornetto",
+            "croissant",
+            "brioche",
+            "focaccia",
+            "muffin",
+            "donut",
+            "ciambella",
+            "torta",
+            "cake",
+            "plumcake",
+            "tiramisu",
+        )
+    ):
+        return "bakery", PreparationState.READY_TO_EAT
+    if (
+        any(
+            t in joined
+            for t in ("en:meals", "en:prepared-meals", "en:sandwiches", "en:burgers")
+        )
+        or any(
+            k in norm_joined
+            for k in (
+                "lasagn",
+                "piadina",
+                "panino",
+                "sandwich",
+                "tramezzino",
+                "burrito",
+                "kebab",
+                "hamburger",
+                "cheeseburger",
+            )
+        )
+        or "poke" in tokens
+    ):
+        return "prepared_meal", PreparationState.READY_TO_EAT
+    if not (tokens & _BEVERAGE_EXCLUDE_TOKENS) and (
+        any(
+            t in joined
+            for t in (
+                "en:beverages",
+                "en:beers",
+                "en:wines",
+                "en:sodas",
+                "en:juices",
+            )
+        )
+        or bool(tokens & _BEVERAGE_NAME_TOKENS)
+    ):
+        return "beverage", PreparationState.READY_TO_EAT
+
     if any(k in joined for k in ("olive-oil", "olio", "olive oil", "vegetable-oil")):
         return "oil", PreparationState.READY_TO_EAT
     if any(k in joined for k in ("basmati", "rice", "risi", "riso")):
@@ -270,12 +434,7 @@ class OpenFoodFactsProvider:
             return cached
 
         url = OFF_PRODUCT_URL.format(ean=clean_ean)
-        params: dict[str, str | int] = {
-            "fields": (
-                "code,product_name,product_name_it,product_name_en,brands,"
-                "nutriments,serving_quantity,categories_tags"
-            )
-        }
+        params: dict[str, str | int] = {"fields": _OFF_FIELDS}
         payload, is_definitive_miss = await self._get_json(
             url,
             params=params,
@@ -322,10 +481,7 @@ class OpenFoodFactsProvider:
             "action": "process",
             "json": 1,
             "page_size": safe_limit,
-            "fields": (
-                "code,product_name,product_name_it,product_name_en,brands,"
-                "nutriments,serving_quantity,categories_tags"
-            ),
+            "fields": _OFF_FIELDS,
         }
         payload, is_definitive_miss = await self._get_json(
             OFF_SEARCH_URL,
@@ -387,6 +543,7 @@ class OpenFoodFactsProvider:
         carbs = _to_float(nutriments.get("carbohydrates_100g"))
         fat = _to_float(nutriments.get("fat_100g"))
         fiber = _to_float(nutriments.get("fiber_100g"))
+        sugars = _to_float(nutriments.get("sugars_100g"))
 
         if kcal is None or protein is None or carbs is None or fat is None:
             return None
@@ -397,6 +554,7 @@ class OpenFoodFactsProvider:
             carbs_g=round(carbs, 1),
             fat_g=round(fat, 1),
             fiber_g=round(fiber, 1) if fiber is not None else None,
+            sugars_g=round(sugars, 1) if sugars is not None else None,
         )
         atwater = check_atwater(macros, LabelStandard.EU)
 
@@ -416,17 +574,7 @@ class OpenFoodFactsProvider:
         yield_factor = default_yield_for_category(category)
 
         food_id = f"off_{barcode}" if barcode else f"off_{uuid.uuid4().hex[:12]}"
-        portions: list[FoodPortion] = []
-        serving_qty = _to_float(product.get("serving_quantity"))
-        if serving_qty is not None and serving_qty > 0.0:
-            portions.append(
-                FoodPortion(
-                    food_id=food_id,
-                    unit_name="serving",
-                    grams=round(serving_qty, 1),
-                    description="Package serving",
-                )
-            )
+        portions = OpenFoodFactsProvider._extract_portions(food_id, product, category)
 
         return FoodItem(
             food_id=food_id,
@@ -445,3 +593,73 @@ class OpenFoodFactsProvider:
             atwater_warning=atwater.warning,
             portions=portions,
         )
+
+    @staticmethod
+    def _extract_portions(
+        food_id: str,
+        product: dict[str, Any],
+        category: str,
+    ) -> list[FoodPortion]:
+        """Extract serving/pack/multipack portions and synthesize whole-unit defaults."""
+        portions: list[FoodPortion] = []
+        seen_units: set[str] = set()
+
+        def _add_portion(unit_name: str, grams: float | None, description: str) -> None:
+            if grams is None or grams <= 0.0 or grams > _MAX_PORTION_GRAMS:
+                return
+            key = unit_name.lower()
+            if key in seen_units:
+                return
+            seen_units.add(key)
+            portions.append(
+                FoodPortion(
+                    food_id=food_id,
+                    unit_name=key,
+                    grams=round(grams, 1),
+                    description=description,
+                )
+            )
+
+        serving_qty = _to_float(product.get("serving_quantity"))
+        if serving_qty is not None and 0.0 < serving_qty <= _MAX_PORTION_GRAMS:
+            serving_g: float | None = round(serving_qty, 1)
+        else:
+            serving_g = _parse_weight_grams(product.get("serving_size"), category)
+        _add_portion("serving", serving_g, "Package serving")
+
+        quantity_str = product.get("quantity")
+        mp_piece_g, mp_total_g = _parse_multipack_grams(quantity_str, category)
+        _add_portion("piece", mp_piece_g, "Single unit from multipack")
+
+        pack_g: float | None = None
+        prod_qty = _to_float(product.get("product_quantity"))
+        if prod_qty is not None and prod_qty > 0.0:
+            prod_unit_raw = product.get("product_quantity_unit")
+            prod_unit = (
+                prod_unit_raw.strip()
+                if isinstance(prod_unit_raw, str) and prod_unit_raw.strip()
+                else "g"
+            )
+            pack_g = _convert_unit_to_grams(prod_qty, prod_unit, category)
+        if pack_g is None:
+            pack_g = mp_total_g
+        if pack_g is None:
+            pack_g = _parse_weight_grams(quantity_str, category)
+        _add_portion("pack", pack_g, "Full package")
+
+        unit_w = mp_piece_g if mp_piece_g is not None else pack_g
+        if unit_w is not None:
+            if (
+                category in {"pizza", "prepared_meal", "bakery"}
+                and 30.0 <= unit_w <= 1200.0
+            ):
+                _add_portion("piece", unit_w, "Whole item")
+                _add_portion("serving", unit_w, "Whole item serving")
+            elif category == "dairy" and 80.0 <= unit_w <= 250.0:
+                _add_portion("serving", unit_w, "Single container serving")
+            elif category == "beverage" and 150.0 <= unit_w <= 600.0:
+                if unit_w <= 550.0:
+                    _add_portion("can", unit_w, "Single beverage container")
+                _add_portion("serving", unit_w, "Single beverage serving")
+
+        return portions

@@ -23,7 +23,9 @@ from custom_components.ha_calories_buddy.core.llm.prompts.recipe_parse import (
 )
 from custom_components.ha_calories_buddy.core.models import (
     ConfidenceLevel,
+    EffectiveFood,
     FoodItem,
+    FoodPortion,
     FoodSource,
     LabelStandard,
     LLMConfig,
@@ -1163,3 +1165,700 @@ async def test_parallel_ingredient_resolution_recipes_and_meal_parser(
         "seed_banana",
         "seed_whole_egg",
     ]
+
+
+def test_atwater_sugars_non_double_count_and_excess_guard() -> None:
+    """Verify Atwater never double-counts sugars_g and flags sugars exceeding carbs."""
+    # EU label: sugars are a sub-quota of available carbs (no double-count)
+    eu_with_sugars = Macros(
+        kcal=48.0, protein_g=0.9, carbs_g=11.0, fat_g=0.1, sugars_g=9.5
+    )
+    res_eu = check_atwater(eu_with_sugars, LabelStandard.EU)
+    assert res_eu.expected_kcal == pytest.approx(48.5)
+    assert res_eu.warning is False
+
+    # US label: available carbs = total carbs - fiber; sugars <= available_carbs passes
+    us_with_sugars = Macros(
+        kcal=148.0, protein_g=10.0, carbs_g=24.0, fat_g=4.0, fiber_g=12.0, sugars_g=11.0
+    )
+    res_us = check_atwater(us_with_sugars, LabelStandard.US)
+    assert res_us.warning is False
+
+    # Boundary: sugars within +1.0g rounding tolerance passes; > +1.0g flags warning
+    eu_within_tol = Macros(
+        kcal=80.0, protein_g=5.0, carbs_g=15.0, fat_g=0.0, sugars_g=16.0
+    )
+    assert check_atwater(eu_within_tol, LabelStandard.EU).warning is False
+
+    eu_excess_sugars = Macros(
+        kcal=80.0, protein_g=5.0, carbs_g=15.0, fat_g=0.0, sugars_g=16.2
+    )
+    assert check_atwater(eu_excess_sugars, LabelStandard.EU).warning is True
+
+    # US excess sugars relative to net/available carbs (24 - 12 = 12g)
+    us_excess_sugars = Macros(
+        kcal=148.0, protein_g=10.0, carbs_g=24.0, fat_g=4.0, fiber_g=12.0, sugars_g=13.5
+    )
+    assert check_atwater(us_excess_sugars, LabelStandard.US).warning is True
+
+
+def test_units_smart_portions_aliases_and_other_serving_removed() -> None:
+    """Verify Wave 3 unit aliases, category defaults, scodella guard, and removed other.serving."""
+    # New multilingual unit aliases
+    assert normalize_unit("lattina") == "can"
+    assert normalize_unit("lattine") == "can"
+    assert normalize_unit("trancio") == "slice"
+    assert normalize_unit("tranci") == "slice"
+    assert normalize_unit("calice") == "cup"
+    assert normalize_unit("calici") == "cup"
+    assert normalize_unit("tazzina") == "cup"
+    assert normalize_unit("tazzine") == "cup"
+    assert normalize_unit("vaschetta") == "pack"
+    assert normalize_unit("vaschette") == "pack"
+    assert normalize_unit("bottle") == "bottle"
+    assert normalize_unit("bottles") == "bottle"
+    assert normalize_unit("bottiglia") == "bottle"
+    assert normalize_unit("bottiglie") == "bottle"
+    assert normalize_unit("pint") == "pint"
+    assert normalize_unit("pints") == "pint"
+    assert normalize_unit("pinta") == "pint"
+    assert normalize_unit("pinte") == "pint"
+
+    # Critical guard: "scodella" must remain unaliased for custom person portions
+    assert normalize_unit("scodella") == "scodella"
+
+    def _eff(category: str) -> EffectiveFood:
+        return EffectiveFood(
+            food_id=f"f_{category}",
+            name=category,
+            normalized_name=category,
+            category=category,
+            preparation_state=PreparationState.READY_TO_EAT,
+            macros_per_100g=Macros(kcal=200.0, protein_g=10.0, carbs_g=20.0, fat_g=8.0),
+            label_standard=LabelStandard.EU,
+            yield_factor=1.0,
+            source=FoodSource.MANUAL,
+            verified=True,
+            atwater_warning=False,
+        )
+
+    # "other"."serving" removed -> unknown_unit=True (no silent 100g default)
+    grams_none, unknown_none = convert_to_grams(1.0, "serving", None)
+    assert grams_none == 100.0
+    assert unknown_none is True
+
+    grams_other, unknown_other = convert_to_grams(1.0, "porzione", _eff("other"))
+    assert grams_other == 100.0
+    assert unknown_other is True
+
+    grams_dairy_srv, unknown_dairy_srv = convert_to_grams(1.0, "serving", _eff("dairy"))
+    assert grams_dairy_srv == 100.0
+    assert unknown_dairy_srv is True
+
+    # Locked category defaults
+    assert convert_to_grams(1.0, "piece", _eff("pizza")) == (330.0, False)
+    assert convert_to_grams(1.0, "serving", _eff("pizza")) == (330.0, False)
+    assert convert_to_grams(2.0, "tranci", _eff("pizza")) == (170.0, False)
+
+    assert convert_to_grams(1.0, "serving", _eff("prepared_meal")) == (300.0, False)
+    assert convert_to_grams(1.0, "piece", _eff("prepared_meal")) == (250.0, False)
+    assert convert_to_grams(1.0, "vaschetta", _eff("prepared_meal")) == (300.0, False)
+
+    assert convert_to_grams(1.0, "piece", _eff("bakery")) == (70.0, False)
+    assert convert_to_grams(1.0, "slice", _eff("bakery")) == (60.0, False)
+    assert convert_to_grams(1.0, "serving", _eff("bakery")) == (70.0, False)
+
+    assert convert_to_grams(1.0, "calice", _eff("beverage")) == (200.0, False)
+    assert convert_to_grams(1.0, "lattina", _eff("beverage")) == (330.0, False)
+    assert convert_to_grams(1.0, "bottiglia", _eff("beverage")) == (330.0, False)
+    assert convert_to_grams(1.0, "pinta", _eff("beverage")) == (500.0, False)
+    assert convert_to_grams(1.0, "pack", _eff("beverage")) == (200.0, False)
+    assert convert_to_grams(1.0, "serving", _eff("beverage")) == (250.0, False)
+
+
+async def test_off_sugars_portion_synthesis_multipack_and_category_inference() -> None:
+    """Verify OFF fields, sugars_100g, multipack/whole-unit portions, and category priority."""
+    http = FakeClientSession()
+    pizza_barcode = "8001112223334"
+    http.add_get(
+        off_mod.OFF_PRODUCT_URL.format(ean=pizza_barcode),
+        payload={
+            "status": 1,
+            "product": {
+                "code": pizza_barcode,
+                "product_name_it": "Pizza Margherita con Mozzarella",
+                "brands": "ItalPizza",
+                "categories_tags": ["en:cheeses", "en:breads", "en:pizzas"],
+                "product_quantity": "350",
+                "product_quantity_unit": "g",
+                "quantity": "350 g",
+                "nutriments": {
+                    "energy-kcal_100g": 245,
+                    "proteins_100g": 10.5,
+                    "carbohydrates_100g": 32.0,
+                    "sugars_100g": 3.4,
+                    "fat_100g": 8.2,
+                    "fiber_100g": 2.1,
+                },
+            },
+        },
+    )
+    http.add_get(
+        off_mod.OFF_SEARCH_URL,
+        payload={
+            "products": [
+                {
+                    "code": "8002221110001",
+                    "product_name_it": "Yogurt Greco 2%",
+                    "categories_tags": ["en:dairies", "en:yogurts"],
+                    "quantity": "2 x 125g",
+                    "product_quantity": "250",
+                    "product_quantity_unit": "g",
+                    "nutriments": {
+                        "energy-kcal_100g": 73,
+                        "proteins_100g": 9.9,
+                        "carbohydrates_100g": 3.8,
+                        "sugars_100g": 3.8,
+                        "fat_100g": 2.0,
+                    },
+                },
+                {
+                    "code": "8002221110002",
+                    "product_name_it": "Birra Lager 6-pack",
+                    "categories_tags": ["en:beers"],
+                    "quantity": "6 x 33 cl",
+                    "nutriments": {
+                        "energy-kcal_100g": 42,
+                        "proteins_100g": 0.4,
+                        "carbohydrates_100g": 3.2,
+                        "sugars_100g": 0.0,
+                        "fat_100g": 0.0,
+                    },
+                },
+                {
+                    "code": "8002221110003",
+                    "product_name_it": "Coca-Cola Zero",
+                    "categories_tags": ["en:sodas"],
+                    "quantity": "1,5 L",
+                    "nutriments": {
+                        "energy-kcal_100g": 0.3,
+                        "proteins_100g": 0.0,
+                        "carbohydrates_100g": 0.0,
+                        "sugars_100g": 0.0,
+                        "fat_100g": 0.0,
+                    },
+                },
+                {
+                    "code": "8002221110004",
+                    "product_name_it": "Lasagne alla Bolognese",
+                    "categories_tags": ["en:pastas", "en:prepared-meals"],
+                    "serving_size": "1 tray (320 g)",
+                    "product_quantity": "640",
+                    "product_quantity_unit": "g",
+                    "nutriments": {
+                        "energy-kcal_100g": 162,
+                        "proteins_100g": 8.0,
+                        "carbohydrates_100g": 15.0,
+                        "fat_100g": 7.8,
+                    },
+                },
+                {
+                    "code": "8002221110005",
+                    "product_name_it": "Focaccia all'olio",
+                    "categories_tags": ["en:breads"],
+                    "quantity": "100 g",
+                    "nutriments": {
+                        "energy-kcal_100g": 290,
+                        "proteins_100g": 7.5,
+                        "carbohydrates_100g": 45.0,
+                        "sugars_100g": 2.0,
+                        "fat_100g": 8.5,
+                    },
+                },
+            ]
+        },
+    )
+
+    off = OpenFoodFactsProvider(
+        http.as_aiohttp_session(), rate_limit_rpm=None, backoff_base_s=0.0
+    )
+
+    pizza = await off.lookup_barcode(pizza_barcode)
+    assert pizza is not None
+    assert pizza.category == "pizza"
+    assert pizza.preparation_state == PreparationState.READY_TO_EAT
+    assert pizza.macros_per_100g.sugars_g == pytest.approx(3.4)
+    pizza_portions = {p.unit_name: p.grams for p in pizza.portions}
+    assert pizza_portions == {"pack": 350.0, "piece": 350.0, "serving": 350.0}
+
+    # Verify requested OFF fields include all portion metadata fields
+    barcode_fields = str(http.requests[0][2]["params"]["fields"])
+    for req_field in (
+        "serving_size",
+        "product_quantity",
+        "product_quantity_unit",
+        "quantity",
+    ):
+        assert req_field in barcode_fields
+
+    hits = await off.search("wave3 test", language="it", limit=10)
+    assert len(hits) == 5
+    search_fields = str(http.requests[1][2]["params"]["fields"])
+    assert "product_quantity_unit" in search_fields
+
+    yogurt, beer, cola_big, lasagne, focaccia = hits
+
+    # Dairy multipack: 2 x 125g -> piece=125, pack=250, serving=125
+    assert yogurt.category == "dairy"
+    assert yogurt.macros_per_100g.sugars_g == pytest.approx(3.8)
+    assert {p.unit_name: p.grams for p in yogurt.portions} == {
+        "piece": 125.0,
+        "pack": 250.0,
+        "serving": 125.0,
+    }
+
+    # Beverage multipack: 6 x 33 cl -> piece=330, pack=1980, can=330, serving=330
+    assert beer.category == "beverage"
+    assert beer.macros_per_100g.sugars_g == pytest.approx(0.0)
+    assert {p.unit_name: p.grams for p in beer.portions} == {
+        "piece": 330.0,
+        "pack": 1980.0,
+        "can": 330.0,
+        "serving": 330.0,
+    }
+
+    # Large 1.5L bottle: pack=1500g, MUST NOT synthesize can/serving
+    assert cola_big.category == "beverage"
+    assert cola_big.macros_per_100g.sugars_g == pytest.approx(0.0)
+    assert {p.unit_name: p.grams for p in cola_big.portions} == {"pack": 1500.0}
+
+    # Prepared meal beats pasta; serving_size parsed; missing sugars stays None
+    assert lasagne.category == "prepared_meal"
+    assert lasagne.preparation_state == PreparationState.READY_TO_EAT
+    assert lasagne.macros_per_100g.sugars_g is None
+    assert {p.unit_name: p.grams for p in lasagne.portions} == {
+        "serving": 320.0,
+        "pack": 640.0,
+        "piece": 640.0,
+    }
+
+    # Bakery beats oil and bread
+    assert focaccia.category == "bakery"
+    assert {p.unit_name: p.grams for p in focaccia.portions} == {
+        "pack": 100.0,
+        "piece": 100.0,
+        "serving": 100.0,
+    }
+
+    # Category inference guards: no false beverage matches on substrings or modifiers
+    assert off_mod._infer_category_and_state("Cioccolato al Latte", [])[0] == "dairy"
+    assert off_mod._infer_category_and_state("Rucola Fresca", [])[0] == "other"
+    assert off_mod._infer_category_and_state("Carne di Bovino", [])[0] == "other"
+    assert off_mod._infer_category_and_state("Aceto di Vino", [])[0] == "other"
+    assert off_mod._infer_category_and_state("Lievito di Birra", [])[0] == "other"
+    assert off_mod._infer_category_and_state("Poké Bowl Salmone", [])[0] == "prepared_meal"
+    assert off_mod._infer_category_and_state("Tiramisù", [])[0] == "bakery"
+
+    # Oil density on ml pack and >5000g sanity cap
+    oil_item = OpenFoodFactsProvider._product_to_food_item(
+        {
+            "code": "8003331",
+            "product_name": "Olio Extravergine di Oliva",
+            "product_quantity": 500,
+            "product_quantity_unit": "ml",
+            "nutriments": {
+                "energy-kcal_100g": 884,
+                "proteins_100g": 0.0,
+                "carbohydrates_100g": 0.0,
+                "fat_100g": 100.0,
+            },
+        },
+        language="it",
+    )
+    assert oil_item is not None
+    assert {p.unit_name: p.grams for p in oil_item.portions} == {"pack": 460.0}
+
+    huge_item = OpenFoodFactsProvider._product_to_food_item(
+        {
+            "code": "8003332",
+            "product_name": "Bulk Catering Flour",
+            "quantity": "10 kg",
+            "nutriments": {
+                "energy-kcal_100g": 360,
+                "proteins_100g": 10.0,
+                "carbohydrates_100g": 75.0,
+                "fat_100g": 1.5,
+            },
+        },
+        language="en",
+    )
+    assert huge_item is not None
+    assert huge_item.portions == []
+
+
+async def test_usda_sugars_extraction_and_set_api_key() -> None:
+    """Verify USDA sugars (2000 -> fallback 1063) and in-place set_api_key cache invalidation."""
+    http = FakeClientSession()
+    http.add_get(
+        usda_mod.USDA_SEARCH_URL,
+        payload={
+            "foods": [
+                {
+                    "fdcId": 2001,
+                    "description": "Honeycrisp Apple Raw",
+                    "foodNutrients": [
+                        {"nutrientId": 1008, "value": 52},
+                        {"nutrientId": 1003, "value": 0.3},
+                        {"nutrientId": 1005, "value": 13.8},
+                        {"nutrientId": 1004, "value": 0.2},
+                        {"nutrientId": 1079, "value": 2.4},
+                        {"nutrientId": 2000, "value": 10.4},
+                        {"nutrientId": 1063, "value": 9.9},
+                    ],
+                },
+                {
+                    "fdcId": 2002,
+                    "description": "Plain Seltzer Zero Sugar",
+                    "foodNutrients": [
+                        {"nutrientId": 1008, "value": 0},
+                        {"nutrientId": 1003, "value": 0.0},
+                        {"nutrientId": 1005, "value": 0.0},
+                        {"nutrientId": 1004, "value": 0.0},
+                        {"nutrientId": 2000, "value": 0.0},
+                        {"nutrientId": 1063, "value": 5.0},
+                    ],
+                },
+                {
+                    "fdcId": 2003,
+                    "description": "Legacy NLEA Yogurt",
+                    "foodNutrients": [
+                        {"nutrientId": 1008, "value": 60},
+                        {"nutrientId": 1003, "value": 5.0},
+                        {"nutrientId": 1005, "value": 6.0},
+                        {"nutrientId": 1004, "value": 1.5},
+                        {"nutrientId": 1063, "value": 4.7},
+                    ],
+                },
+                {
+                    "fdcId": 2004,
+                    "description": "Chicken Breast Raw",
+                    "foodNutrients": [
+                        {"nutrientId": 1008, "value": 110},
+                        {"nutrientId": 1003, "value": 23.0},
+                        {"nutrientId": 1005, "value": 0.0},
+                        {"nutrientId": 1004, "value": 1.2},
+                    ],
+                },
+            ]
+        },
+    )
+    http.add_get(
+        usda_mod.USDA_SEARCH_URL,
+        payload={"foods": [_sample_usda_entry(2010, "Barcode Match", gtin="012345678905")]},
+    )
+    http.add_get(
+        usda_mod.USDA_SEARCH_URL,
+        payload={"foods": [_sample_usda_entry(2011, "Refreshed After Key Change")]},
+    )
+    http.add_get(
+        usda_mod.USDA_SEARCH_URL,
+        payload={"foods": [_sample_usda_entry(2012, "Refreshed Barcode", gtin="012345678905")]},
+    )
+
+    usda = USDAProvider(
+        http.as_aiohttp_session(), api_key="key_alpha", backoff_base_s=0.0
+    )
+    assert usda.enabled is True
+
+    items = await usda.search("mixed", limit=5)
+    assert [it.macros_per_100g.sugars_g for it in items] == [10.4, 0.0, 4.7, None]
+    assert http.requests[0][2]["params"]["api_key"] == "key_alpha"
+
+    bc_item = await usda.lookup_barcode("012345678905")
+    assert bc_item is not None and bc_item.food_id == "usda_2010"
+    assert len(http.requests) == 2
+
+    # Same key (with extra spaces) keeps both caches warm
+    usda.set_api_key("  key_alpha ")
+    assert len(await usda.search("mixed", limit=5)) == 4
+    assert await usda.lookup_barcode("012345678905") is not None
+    assert len(http.requests) == 2
+
+    # Changing API key invalidates search and barcode caches
+    usda.set_api_key("key_beta")
+    assert usda.enabled is True
+    refreshed = await usda.search("mixed", limit=5)
+    assert refreshed[0].food_id == "usda_2011"
+    assert http.requests[2][2]["params"]["api_key"] == "key_beta"
+
+    refreshed_bc = await usda.lookup_barcode("012345678905")
+    assert refreshed_bc is not None and refreshed_bc.food_id == "usda_2012"
+    assert http.requests[3][2]["params"]["api_key"] == "key_beta"
+
+    # Clearing key disables provider and clears caches
+    usda.set_api_key("   ")
+    assert usda.enabled is False
+    assert await usda.search("mixed", limit=5) == []
+    assert await usda.lookup_barcode("012345678905") is None
+    assert len(http.requests) == 4
+
+
+async def test_resolver_six_level_portions_and_birra_minimal_db(
+    tmp_path: Path,
+) -> None:
+    """Verify 6-level portion resolution and 'birra'/liquid-unit fallback on minimal DB."""
+    db = Database(tmp_path / "minimal_resolver.db")
+    await db.initialize()
+    try:
+        profile_repo = ProfileRepository(db)
+        food_repo = FoodRepository(db)
+        await profile_repo.upsert_person(
+            PersonProfile(
+                person_id="p_min",
+                config_entry_id="ce_min",
+                display_name="Minimal",
+                language="it",
+            )
+        )
+
+        # Minimal DB deliberately omits seed_beer_lager so "birra" must bypass yeast
+        await food_repo.upsert_global_foods_batch(
+            [
+                FoodItem(
+                    food_id="min_yeast",
+                    name="Fresh Baker's Yeast",
+                    name_it="Lievito di Birra Fresco",
+                    normalized_name=normalize_text("Fresh Baker's Yeast"),
+                    aliases=["lievito di birra", "lievito di birra fresco"],
+                    category="other",
+                    macros_per_100g=Macros(
+                        kcal=105.0, protein_g=8.4, carbs_g=18.1, fat_g=1.9
+                    ),
+                    verified=True,
+                ),
+                FoodItem(
+                    food_id="min_orange",
+                    name="Orange",
+                    name_it="Arancia",
+                    normalized_name="orange",
+                    aliases=["arancia", "orange"],
+                    category="fruit",
+                    macros_per_100g=Macros(
+                        kcal=47.0, protein_g=0.9, carbs_g=11.8, fat_g=0.1, sugars_g=9.4
+                    ),
+                    verified=True,
+                ),
+                FoodItem(
+                    food_id="min_stew",
+                    name="Homemade Stew",
+                    name_it="Spezzatino Casalingo",
+                    normalized_name="homemade stew",
+                    aliases=["spezzatino casalingo", "homemade stew"],
+                    category="other",
+                    macros_per_100g=Macros(
+                        kcal=150.0, protein_g=14.0, carbs_g=8.0, fat_g=7.0, sugars_g=2.0
+                    ),
+                    verified=True,
+                ),
+                FoodItem(
+                    food_id="min_pizza",
+                    name="Pizza Margherita",
+                    name_it="Pizza Margherita",
+                    normalized_name="pizza margherita",
+                    aliases=["pizza margherita"],
+                    category="pizza",
+                    macros_per_100g=Macros(
+                        kcal=250.0, protein_g=11.0, carbs_g=33.0, fat_g=8.0, sugars_g=3.5
+                    ),
+                    verified=True,
+                ),
+            ]
+        )
+
+        off_beer = FoodItem(
+            food_id="off_beer_1",
+            name="Birra Moretti Lager",
+            normalized_name="birra moretti lager",
+            aliases=["birra moretti lager"],
+            category="beverage",
+            preparation_state=PreparationState.READY_TO_EAT,
+            macros_per_100g=Macros(
+                kcal=42.0, protein_g=0.4, carbs_g=3.2, fat_g=0.0, sugars_g=0.0
+            ),
+            source=FoodSource.OPEN_FOOD_FACTS,
+            portions=[
+                FoodPortion(
+                    food_id="off_beer_1",
+                    unit_name="can",
+                    grams=330.0,
+                    description="Single beverage container",
+                ),
+                FoodPortion(
+                    food_id="off_beer_1",
+                    unit_name="serving",
+                    grams=330.0,
+                    description="Single beverage serving",
+                ),
+            ],
+        )
+        off_spy = _CountingSpyProvider(results=[off_beer])
+        resolver = FoodResolver(food_repo, off_provider=off_spy)
+
+        # Level 1: Mass/volume ignores estimated_grams
+        lvl1_mass = await resolver.resolve_item(
+            person_id="p_min",
+            food_id="min_stew",
+            name="Homemade Stew",
+            quantity=200.0,
+            unit="g",
+            estimated_grams=999.0,
+        )
+        assert lvl1_mass.resolved_grams_ref == 200.0
+        assert lvl1_mass.confidence == ConfidenceLevel.HIGH
+        assert lvl1_mass.warning_code is None
+        assert lvl1_mass.macros.sugars_g == pytest.approx(4.0)
+
+        lvl1_vol = await resolver.resolve_item(
+            person_id="p_min",
+            food_id="min_stew",
+            name="Homemade Stew",
+            quantity=250.0,
+            unit="ml",
+            estimated_grams=999.0,
+        )
+        assert lvl1_vol.resolved_grams_ref == 250.0
+        assert lvl1_vol.warning_code is None
+
+        # Level 4: Specific category default (pizza.piece=330g) beats estimated_grams
+        lvl4 = await resolver.resolve_item(
+            person_id="p_min",
+            food_id="min_pizza",
+            name="Pizza Margherita",
+            quantity=1.0,
+            unit="piece",
+            estimated_grams=500.0,
+        )
+        assert lvl4.resolved_grams_ref == 330.0
+        assert lvl4.confidence == ConfidenceLevel.HIGH
+        assert lvl4.warning_code is None
+
+        # Level 3: food_portions beats category default and estimated_grams
+        pizza_with_portion = await food_repo.get_by_id("min_pizza")
+        assert pizza_with_portion is not None
+        pizza_with_portion.portions = [
+            FoodPortion(
+                food_id="min_pizza",
+                unit_name="piece",
+                grams=360.0,
+                description="Artisanal pie",
+            )
+        ]
+        await food_repo.upsert_global_food(pizza_with_portion, replace_portions=True)
+        lvl3 = await resolver.resolve_item(
+            person_id="p_min",
+            food_id="min_pizza",
+            name="Pizza Margherita",
+            quantity=1.0,
+            unit="piece",
+            estimated_grams=500.0,
+        )
+        assert lvl3.resolved_grams_ref == 360.0
+        assert lvl3.warning_code is None
+
+        # Level 2: person_portions beats food_portions, category default, and estimated_grams
+        await food_repo.upsert_person_override(
+            PersonFoodOverride(
+                override_id="ovr_min_pizza",
+                person_id="p_min",
+                food_id="min_pizza",
+                custom_portions={"piece": 400.0, "scodella": 90.0},
+            )
+        )
+        lvl2 = await resolver.resolve_item(
+            person_id="p_min",
+            food_id="min_pizza",
+            name="Pizza Margherita",
+            quantity=1.0,
+            unit="piece",
+            estimated_grams=500.0,
+        )
+        assert lvl2.resolved_grams_ref == 400.0
+        assert lvl2.warning_code is None
+
+        lvl2_scodella = await resolver.resolve_item(
+            person_id="p_min",
+            food_id="min_pizza",
+            name="Pizza Margherita",
+            quantity=2.0,
+            unit="scodella",
+            estimated_grams=500.0,
+        )
+        assert lvl2_scodella.resolved_grams_ref == 180.0
+        assert lvl2_scodella.warning_code is None
+
+        # Level 5: unknown_unit + estimated_grams -> WarningCode.ESTIMATED_PORTION + MEDIUM
+        lvl5 = await resolver.resolve_item(
+            person_id="p_min",
+            food_id="min_stew",
+            name="Homemade Stew",
+            quantity=1.0,
+            unit="serving",
+            estimated_grams=280.0,
+        )
+        assert lvl5.resolved_grams_ref == 280.0
+        assert lvl5.confidence == ConfidenceLevel.MEDIUM
+        assert lvl5.warning_code == WarningCode.ESTIMATED_PORTION
+        assert lvl5.warning_detail is not None and "280g" in lvl5.warning_detail
+        assert lvl5.macros.kcal == pytest.approx(420.0)
+
+        # Level 6: unknown_unit without estimated_grams -> 100g fallback + UNKNOWN_UNIT
+        lvl6 = await resolver.resolve_item(
+            person_id="p_min",
+            food_id="min_stew",
+            name="Homemade Stew",
+            quantity=1.0,
+            unit="serving",
+            estimated_grams=None,
+        )
+        assert lvl6.resolved_grams_ref == 100.0
+        assert lvl6.confidence == ConfidenceLevel.MEDIUM
+        assert lvl6.warning_code == WarningCode.UNKNOWN_UNIT
+
+        # "birra" on minimal DB bypasses "Lievito di Birra" and hits OFF
+        beer_resolved = await resolver.resolve_item(
+            person_id="p_min",
+            name="birra",
+            quantity=1.0,
+            unit="lattina",
+            language="it",
+        )
+        assert beer_resolved.food_id == "off_beer_1"
+        assert beer_resolved.food_source == FoodSource.OPEN_FOOD_FACTS
+        assert beer_resolved.resolved_grams_ref == 330.0
+        assert len(off_spy.search_calls) == 1
+
+        # Liquid unit ("bottles" / "bicchiere") forwarded to find_best_match skips solid Orange -> LLM
+        resolver_no_off = FoodResolver(food_repo, off_provider=None)
+        juice_bottles = await resolver_no_off.resolve_item(
+            person_id="p_min",
+            name="spremuta arancia",
+            quantity=1.0,
+            unit="bottles",
+            language="it",
+            llm_estimator=_StubLLMEstimator(),
+        )
+        assert juice_bottles.food_source == FoodSource.LLM_ESTIMATED
+        assert juice_bottles.food_id is None
+
+        juice_glass = await resolver_no_off.resolve_item(
+            person_id="p_min",
+            name="spremuta arancia",
+            quantity=1.0,
+            unit="bicchiere",
+            language="it",
+            llm_estimator=_StubLLMEstimator(),
+        )
+        assert juice_glass.food_source == FoodSource.LLM_ESTIMATED
+        assert juice_glass.food_id is None
+    finally:
+        await db.close()

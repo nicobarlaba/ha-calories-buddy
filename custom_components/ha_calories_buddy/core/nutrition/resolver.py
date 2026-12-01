@@ -38,6 +38,18 @@ from custom_components.ha_calories_buddy.core.storage.seeder import normalize_te
 
 _LOGGER = get_logger(__name__)
 
+_RAW_STRICT_LIQUID_UNITS = frozenset(
+    {
+        "glass",
+        "bicchiere",
+        "bicchieri",
+        "calice",
+        "calici",
+        "lattina",
+        "lattine",
+    }
+)
+
 
 class LLMEstimatorProtocol(Protocol):
     """Protocol for last-resort LLM food macro estimation."""
@@ -356,9 +368,16 @@ class FoodResolver:
         food_id: str | None = None,
         language: str = "en",
         llm_estimator: LLMEstimatorProtocol | None = None,
+        estimated_grams: float | None = None,
     ) -> ResolvedMealItem:
         """Resolve one meal item through the 4-tier waterfall and compute macros."""
         canonical_unit = normalize_unit(unit)
+        clean_raw_unit = unit.strip().lower().rstrip(".")
+        match_unit = (
+            clean_raw_unit
+            if clean_raw_unit in _RAW_STRICT_LIQUID_UNITS
+            else canonical_unit
+        )
         effective_food = await self._resolve_food_entity(
             person_id=person_id,
             name=name,
@@ -367,6 +386,7 @@ class FoodResolver:
             barcode=barcode,
             food_id=food_id,
             language=language,
+            unit=match_unit,
         )
 
         # Tier 4: Last-resort LLM estimation (never blindly saved as verified)
@@ -403,9 +423,22 @@ class FoodResolver:
                 food_source=None,
             )
 
+        # Levels 1-4: mass/vol, person_portions, food_portions, specific category defaults
         input_grams, unknown_unit = convert_to_grams(
             quantity, canonical_unit, effective_food
         )
+        # Level 5: LLM-estimated total grams for unrecognized household/count portions
+        used_estimated_portion = False
+        if (
+            unknown_unit
+            and quantity > 0.0
+            and estimated_grams is not None
+            and estimated_grams > 0.0
+        ):
+            input_grams = round(float(estimated_grams), 2)
+            used_estimated_portion = True
+            unknown_unit = False
+
         effective_state, is_ambiguous = resolve_preparation_state(
             category=effective_food.category,
             input_grams=input_grams,
@@ -436,6 +469,13 @@ class FoodResolver:
             confidence = ConfidenceLevel.MEDIUM
             warning_code = WarningCode.AMBIGUOUS_STATE
             warning_detail = "Raw vs cooked weight was not specified"
+        elif used_estimated_portion:
+            confidence = ConfidenceLevel.MEDIUM
+            warning_code = WarningCode.ESTIMATED_PORTION
+            warning_detail = (
+                f"Estimated weight ({round(input_grams)}g) for "
+                f"{quantity:g} {canonical_unit}; please verify"
+            )
         elif unknown_unit:
             confidence = ConfidenceLevel.MEDIUM
             warning_code = WarningCode.UNKNOWN_UNIT
@@ -471,6 +511,7 @@ class FoodResolver:
         barcode: str | None,
         food_id: str | None,
         language: str,
+        unit: str | None = None,
     ) -> EffectiveFood | None:
         if food_id:
             by_id = await self._food_repo.get_effective_food(
@@ -495,6 +536,7 @@ class FoodResolver:
                 person_id=person_id,
                 preferred_state=preferred_state,
                 strict_brand=True,
+                unit=unit,
             )
             if branded_local is not None:
                 return branded_local
@@ -525,6 +567,7 @@ class FoodResolver:
             person_id=person_id,
             preferred_state=preferred_state,
             strict_brand=False,
+            unit=unit,
         )
         if local_match is not None:
             return local_match

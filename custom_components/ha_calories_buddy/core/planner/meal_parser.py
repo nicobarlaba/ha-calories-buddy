@@ -171,6 +171,7 @@ class MealLoggingService:
                     state=parsed_item.preparation_state,
                     language=profile.language,
                     llm_estimator=estimator,
+                    estimated_grams=parsed_item.estimated_grams,
                 )
 
         resolved_items: list[ResolvedMealItem] = list(
@@ -371,6 +372,11 @@ class MealLoggingService:
                             if item.macros.fiber_g is not None
                             else None
                         ),
+                        sugars_g=(
+                            round(item.macros.sugars_g * factor, 1)
+                            if item.macros.sugars_g is not None
+                            else None
+                        ),
                     )
                     atwater = check_atwater(macros_100g, LabelStandard.EU)
                     new_food = FoodItem(
@@ -510,6 +516,11 @@ class MealLoggingService:
             fiber_g=(
                 round(target_item.macros.fiber_g * ratio, 1)
                 if target_item.macros.fiber_g is not None
+                else None
+            ),
+            sugars_g=(
+                round(target_item.macros.sugars_g * ratio, 1)
+                if target_item.macros.sugars_g is not None
                 else None
             ),
         )

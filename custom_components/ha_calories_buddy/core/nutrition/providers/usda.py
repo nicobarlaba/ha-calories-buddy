@@ -33,6 +33,8 @@ NUTRIENT_PROTEIN = 1003
 NUTRIENT_CARBS = 1005
 NUTRIENT_FAT = 1004
 NUTRIENT_FIBER = 1079
+NUTRIENT_SUGARS_TOTAL = 2000
+NUTRIENT_SUGARS_NLEA = 1063
 
 _TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503})
 _DEFAULT_CACHE_MAX_ENTRIES = 512
@@ -77,6 +79,10 @@ class _BoundedTTLCache[K, V]:
         while len(self._entries) > self._max_entries:
             self._entries.popitem(last=False)
 
+    def clear(self) -> None:
+        """Remove all cached entries."""
+        self._entries.clear()
+
     def __len__(self) -> int:
         return len(self._entries)
 
@@ -95,7 +101,7 @@ class USDAProvider:
         negative_ttl_s: float = _DEFAULT_NEGATIVE_TTL_S,
     ) -> None:
         self._session = session
-        self._api_key = api_key.strip() if api_key else None
+        self._api_key = api_key.strip() if api_key and api_key.strip() else None
         self._timeout = aiohttp.ClientTimeout(total=timeout_s)
         self.backoff_base_s = max(0.0, float(backoff_base_s))
         self._hit_ttl_s = float(hit_ttl_s)
@@ -111,6 +117,14 @@ class USDAProvider:
     def enabled(self) -> bool:
         """Return True if a USDA API key is configured."""
         return bool(self._api_key)
+
+    def set_api_key(self, api_key: str | None) -> None:
+        """Update the API key in-place and clear caches if the value changed."""
+        cleaned = api_key.strip() if api_key and api_key.strip() else None
+        if cleaned != self._api_key:
+            self._api_key = cleaned
+            self._search_cache.clear()
+            self._barcode_cache.clear()
 
     async def _get_json(
         self,
@@ -271,6 +285,10 @@ class USDAProvider:
         ):
             return None
 
+        sugars_val = nutrients.get(NUTRIENT_SUGARS_TOTAL)
+        if sugars_val is None:
+            sugars_val = nutrients.get(NUTRIENT_SUGARS_NLEA)
+
         macros = Macros(
             kcal=round(nutrients[NUTRIENT_ENERGY_KCAL], 1),
             protein_g=round(nutrients[NUTRIENT_PROTEIN], 1),
@@ -281,6 +299,7 @@ class USDAProvider:
                 if NUTRIENT_FIBER in nutrients
                 else None
             ),
+            sugars_g=round(sugars_val, 1) if sugars_val is not None else None,
         )
         atwater = check_atwater(macros, LabelStandard.US)
 

@@ -18,10 +18,25 @@ class ParsedMealItemSchema(BaseModel):
     name: str = Field(description="Clean food name without quantity or cooking state words")
     brand: str | None = Field(default=None, description="Brand name if explicitly mentioned")
     quantity: float = Field(gt=0.0, description="Numeric quantity consumed")
-    unit: str = Field(default="g", description="Canonical unit: g, kg, ml, tbsp, tsp, cup, slice, piece, can, pack, serving")
+    unit: str = Field(
+        default="g",
+        description=(
+            "Canonical unit: g, kg, ml, l, tbsp, tsp, cup, slice, piece, "
+            "can, bottle, pint, pack, serving"
+        ),
+    )
     preparation_state: PreparationState = Field(
         default=PreparationState.UNSPECIFIED,
         description="raw, cooked, ready_to_eat, or unspecified",
+    )
+    estimated_grams: float | None = Field(
+        default=None,
+        gt=0.0,
+        description=(
+            "Estimated TOTAL weight in grams consumed (not per-unit) ONLY when "
+            "`unit` is a non-metric household/count unit (piece, slice, serving, "
+            "pack, can, bottle, pint, cup); null when user specified g, kg, oz, lb, ml, or l."
+        ),
     )
 
 
@@ -60,12 +75,17 @@ def build_meal_parse_prompts(
     system_prompt = (
         "You are a precise nutrition utterance parser. "
         "Extract every food item consumed, preserving any mentioned brand separately in `brand`, "
-        "normalizing units to canonical English codes (g, kg, ml, l, tbsp, tsp, cup, slice, piece, can, pack, serving), "
+        "normalizing units to canonical English codes (g, kg, ml, l, tbsp, tsp, cup, slice, piece, can, bottle, pint, pack, serving), "
         "and accurately setting `preparation_state`:\n"
         "- 'cooked' if the user says cooked/boiled/grilled/cotto/cotta/cotte/lessate/al vapore\n"
         "- 'raw' if the user says raw/dry/crudo/cruda/secco/secche\n"
         "- 'ready_to_eat' for oils, yogurt, milk, bread, fruit, nuts, canned drained items if specified\n"
         "- 'unspecified' when preparation state is not explicitly stated.\n"
+        "For `estimated_grams`: set it to the realistic TOTAL weight in grams consumed "
+        "(NOT per-unit; e.g., '2 cornetti' -> quantity=2, unit='piece', estimated_grams=140; "
+        "'1 pizza margherita' -> quantity=1, unit='piece', estimated_grams=330) ONLY when `unit` "
+        "is a household or count unit (piece, slice, serving, pack, can, bottle, pint, cup); "
+        "set `estimated_grams` to null whenever the user specified g, kg, oz, lb, ml, or l.\n"
         f"{time_line}Choose `meal_slot` strictly from this exact list: {', '.join(slot_names)}. "
         "If the utterance names a meal (e.g., colazione/breakfast, pranzo/lunch, spuntino/snack, cena/dinner), use that matching slot; "
         "otherwise pick the best slot for the current time and food context. Never output 'unspecified'."

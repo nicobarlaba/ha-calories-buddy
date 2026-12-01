@@ -30,15 +30,25 @@ from custom_components.ha_calories_buddy.core.llm.openai_compat import (
     _FORMAT_INDEX_CACHE,
     OpenAICompatClient,
 )
+from custom_components.ha_calories_buddy.core.llm.prompts.food_estimate import (
+    EstimatedFoodSchema,
+    build_food_estimate_prompts,
+    schema_to_estimated_food,
+)
 from custom_components.ha_calories_buddy.core.llm.prompts.meal_parse import (
     ParsedMealResponseSchema,
+    build_meal_parse_prompts,
 )
 from custom_components.ha_calories_buddy.core.models import (
+    ConfidenceLevel,
+    FoodItem,
     LLMConfig,
+    Macros,
     MealSlotConfig,
     MealStatus,
     PersonProfile,
     PreparationState,
+    WarningCode,
 )
 from custom_components.ha_calories_buddy.core.nutrition.resolver import FoodResolver
 from custom_components.ha_calories_buddy.core.planner.meal_parser import (
@@ -94,6 +104,23 @@ def test_gemini_schema_sanitizer_removes_unsupported_keys() -> None:
     assert item_props["brand"]["nullable"] is True
     assert item_props["brand"]["type"] == "STRING"
     assert "raw" in item_props["preparation_state"]["enum"]
+    assert item_props["estimated_grams"]["nullable"] is True
+    assert item_props["estimated_grams"]["type"] == "NUMBER"
+    assert "exclusiveMinimum" not in serialized
+    assert '"default"' not in serialized
+
+    est_sanitized = sanitize_gemini_schema(EstimatedFoodSchema.model_json_schema())
+    est_serialized = json.dumps(est_sanitized)
+    assert "$defs" not in est_serialized
+    assert "$ref" not in est_serialized
+    assert "additionalProperties" not in est_serialized
+    assert '"title"' not in est_serialized
+    assert '"default"' not in est_serialized
+    est_props = est_sanitized["properties"]
+    assert est_props["sugars_g_per_100g"]["nullable"] is True
+    assert est_props["sugars_g_per_100g"]["type"] == "NUMBER"
+    for cat_hint in ("pizza", "prepared_meal", "bakery"):
+        assert cat_hint in est_props["category"]["description"]
 
 
 async def test_all_four_llm_providers_and_repair_loop() -> None:
@@ -797,3 +824,234 @@ async def test_wall_clock_budget_and_ha_ai_task_client_guards(
         )
         with pytest.raises(LLMConnectionError, match="HA AI Task failed"):
             await err_client.generate_structured("sys", "usr", ParsedMealResponseSchema)
+
+
+def test_food_estimate_and_meal_parse_prompts_wave3() -> None:
+    """Verify Wave 3 sugars propagation/clamping and estimated_grams prompt instructions."""
+    sys_est, _ = build_food_estimate_prompts(
+        name="Cornetto alla Crema",
+        brand=None,
+        preparation_state=PreparationState.READY_TO_EAT,
+        language="it",
+    )
+    assert "sugars_g_per_100g" in sys_est
+
+    # Normal sugars propagation
+    food_ok = schema_to_estimated_food(
+        EstimatedFoodSchema(
+            name="Cornetto alla Crema",
+            category="bakery",
+            kcal_per_100g=380.0,
+            protein_g_per_100g=7.0,
+            carbs_g_per_100g=48.0,
+            fat_g_per_100g=18.0,
+            fiber_g_per_100g=2.0,
+            sugars_g_per_100g=18.5,
+        )
+    )
+    assert food_ok.category == "bakery"
+    assert food_ok.macros_per_100g.sugars_g == pytest.approx(18.5)
+
+    # Sugars exceeding carbs are defensively clamped to carbs_g_per_100g
+    food_clamped = schema_to_estimated_food(
+        EstimatedFoodSchema(
+            name="Weird Sweet",
+            category="snack",
+            kcal_per_100g=200.0,
+            protein_g_per_100g=2.0,
+            carbs_g_per_100g=20.0,
+            fat_g_per_100g=10.0,
+            sugars_g_per_100g=28.0,
+        )
+    )
+    assert food_clamped.macros_per_100g.sugars_g == pytest.approx(20.0)
+
+    # Zero sugars vs None sugars remain distinct
+    food_zero = schema_to_estimated_food(
+        EstimatedFoodSchema(
+            name="Grilled Steak",
+            category="red_meat",
+            kcal_per_100g=180.0,
+            protein_g_per_100g=26.0,
+            carbs_g_per_100g=0.0,
+            fat_g_per_100g=8.0,
+            sugars_g_per_100g=0.0,
+        )
+    )
+    assert food_zero.macros_per_100g.sugars_g == pytest.approx(0.0)
+
+    food_none = schema_to_estimated_food(
+        EstimatedFoodSchema(
+            name="Unknown Dish",
+            kcal_per_100g=180.0,
+            protein_g_per_100g=10.0,
+            carbs_g_per_100g=20.0,
+            fat_g_per_100g=6.0,
+        )
+    )
+    assert food_none.macros_per_100g.sugars_g is None
+
+    profile = PersonProfile(
+        person_id="p_prompt",
+        config_entry_id="ce_prompt",
+        display_name="Prompt",
+        language="it",
+    )
+    sys_parse, _ = build_meal_parse_prompts(profile, "1 pizza margherita e 1 pinta di birra")
+    assert "estimated_grams" in sys_parse
+    assert "bottle" in sys_parse
+    assert "pint" in sys_parse
+
+
+async def test_meal_parser_estimated_grams_and_sugars_propagation(
+    tmp_path: Path,
+) -> None:
+    """Verify log_from_text estimated_grams, confirm_pending_meal promotion, and unlinked scaling preserve sugars_g."""
+    db = Database(tmp_path / "meal_parser_wave3.db")
+    await db.initialize()
+    try:
+        profile_repo = ProfileRepository(db)
+        food_repo = FoodRepository(db)
+        meal_repo = MealRepository(db)
+
+        profile = PersonProfile(
+            person_id="p_w3",
+            config_entry_id="ce_w3",
+            display_name="Wave3",
+            language="it",
+            meal_slots=[
+                MealSlotConfig(slot_id="lunch", name="Pranzo", approx_time="13:00"),
+                MealSlotConfig(slot_id="dinner", name="Cena", approx_time="20:00"),
+            ],
+        )
+        await profile_repo.upsert_person(profile)
+
+        await food_repo.upsert_global_food(
+            FoodItem(
+                food_id="vault_stew",
+                name="House Stew",
+                name_it="Spezzatino della Casa",
+                normalized_name="house stew",
+                aliases=["spezzatino della casa", "house stew"],
+                category="other",
+                preparation_state=PreparationState.READY_TO_EAT,
+                macros_per_100g=Macros(
+                    kcal=150.0,
+                    protein_g=14.0,
+                    carbs_g=10.0,
+                    fat_g=6.0,
+                    fiber_g=1.5,
+                    sugars_g=2.5,
+                ),
+                verified=True,
+            )
+        )
+
+        http = FakeClientSession()
+        llm_client = create_llm_client(
+            LLMConfig(provider="ollama", model="qwen2.5:14b"), http.as_aiohttp_session()
+        )
+        resolver = FoodResolver(food_repo, off_provider=None)
+        service = MealLoggingService(
+            meal_repo=meal_repo,
+            food_repo=food_repo,
+            resolver=resolver,
+            llm_client_getter=lambda _p: llm_client,
+        )
+
+        # 1. Parsed item with estimated_grams triggers ESTIMATED_PORTION + PENDING_CONFIRMATION + IT warning
+        est_portion_parse = {
+            "meal_slot": "Pranzo",
+            "items": [
+                {
+                    "name": "spezzatino della casa",
+                    "quantity": 1,
+                    "unit": "serving",
+                    "preparation_state": "ready_to_eat",
+                    "estimated_grams": 280.0,
+                }
+            ],
+        }
+        http.add_post(
+            "http://localhost:11434/api/chat",
+            payload={"message": {"content": json.dumps(est_portion_parse)}},
+        )
+        res_est_portion = await service.log_from_text(
+            profile, "A pranzo 1 porzione di spezzatino della casa"
+        )
+        assert res_est_portion.needs_confirmation is True
+        assert res_est_portion.meal_log.status == MealStatus.PENDING_CONFIRMATION
+        logged_item = res_est_portion.meal_log.items[0]
+        assert logged_item.resolved_grams_ref == pytest.approx(280.0)
+        assert logged_item.confidence == ConfidenceLevel.MEDIUM
+        assert logged_item.warning_code == WarningCode.ESTIMATED_PORTION
+        assert logged_item.macros.sugars_g == pytest.approx(7.0)
+        assert any(
+            "Peso porzione stimato dall'AI" in w for w in res_est_portion.warnings
+        )
+
+        # 2. Unlinked LLM-estimated item: update_item_measurement scales sugars_g, promote_to_vault preserves sugars_g
+        llm_parse = {
+            "meal_slot": "Cena",
+            "items": [
+                {
+                    "name": "Dolce Artigianale Unico",
+                    "quantity": 1,
+                    "unit": "serving",
+                    "preparation_state": "ready_to_eat",
+                    "estimated_grams": 150.0,
+                }
+            ],
+        }
+        llm_food_est = {
+            "name": "Dolce Artigianale Unico",
+            "category": "bakery",
+            "preparation_state": "ready_to_eat",
+            "kcal_per_100g": 340.0,
+            "protein_g_per_100g": 6.0,
+            "carbs_g_per_100g": 45.0,
+            "fat_g_per_100g": 15.0,
+            "fiber_g_per_100g": 2.0,
+            "sugars_g_per_100g": 22.0,
+        }
+        http.add_post(
+            "http://localhost:11434/api/chat",
+            payload={"message": {"content": json.dumps(llm_parse)}},
+        )
+        http.add_post(
+            "http://localhost:11434/api/chat",
+            payload={"message": {"content": json.dumps(llm_food_est)}},
+        )
+        res_llm = await service.log_from_text(profile, "A cena 1 porzione di dolce artigianale unico")
+        assert res_llm.needs_confirmation is True
+        unlinked = res_llm.meal_log.items[0]
+        assert unlinked.food_id is None
+        # bakery.serving category default = 70g -> sugars = 22.0 * 0.7 = 15.4g
+        assert unlinked.resolved_grams_ref == pytest.approx(70.0)
+        assert unlinked.macros.sugars_g == pytest.approx(15.4)
+
+        # Scale quantity from 1 -> 2 on unlinked item: sugars_g doubles to 30.8g
+        scaled = await service.update_item_measurement(
+            profile,
+            res_llm.meal_log.log_id,
+            unlinked.item_id,
+            quantity=2.0,
+        )
+        assert scaled is not None
+        assert scaled.items[0].resolved_grams_ref == pytest.approx(140.0)
+        assert scaled.items[0].macros.sugars_g == pytest.approx(30.8)
+        assert scaled.total_macros.sugars_g == pytest.approx(30.8)
+
+        # Promote unlinked item to Global Vault: sugars_per_100g == 22.0g preserved!
+        promoted = await service.confirm_pending_meal(
+            profile, res_llm.meal_log.log_id, promote_to_vault=True
+        )
+        assert promoted is not None
+        assert promoted.status == MealStatus.CONFIRMED
+        promoted_food_id = promoted.items[0].food_id
+        assert promoted_food_id is not None
+        vault_food = await food_repo.get_by_id(promoted_food_id)
+        assert vault_food is not None
+        assert vault_food.macros_per_100g.sugars_g == pytest.approx(22.0)
+    finally:
+        await db.close()
