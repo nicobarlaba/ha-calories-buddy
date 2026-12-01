@@ -1,53 +1,85 @@
-/** Plan View: Menu | Workouts sub-tabs, 7-day strip, Generate Plan, Suggest Meal, Recipe modal */
+/** Plan View: Menu | Workouts sub-tabs, 7-day strip, Generate Plan, Suggest Meal, Recipe & Overwrite modals */
 import { t } from "../i18n/index.js";
 import {
   escapeHtml,
+  formatDayPill,
+  formatMacroShort,
+  formatNumber,
   isRecipeItem,
-  parseJsonSafe,
   pickDefaultSlotForNow,
   renderRecipeBadge,
   round1,
+  wireTwoTapConfirm,
 } from "../utils.js";
-import { renderWorkoutsSubview } from "./workouts-subview.js";
 
-function wireTwoTapConfirm(btn, confirmLabel, onConfirm) {
-  let timer = null;
-  const origText = btn.textContent;
-  const origClass = btn.className;
+const _containerAbortMap = new WeakMap();
 
-  const disarm = () => {
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
-    delete btn.dataset.armed;
-    if (btn.isConnected) {
-      btn.textContent = origText;
-      btn.className = origClass;
-    }
-  };
-
-  btn.addEventListener("click", () => {
-    if (btn.dataset.armed === "1") {
-      disarm();
-      onConfirm();
-      return;
-    }
-    btn.dataset.armed = "1";
-    btn.textContent = confirmLabel;
-    btn.classList.remove("secondary", "icon-danger-btn", "active");
-    btn.classList.add("danger");
-    timer = setTimeout(disarm, 3000);
-  });
+function localizePrepState(state, lang) {
+  switch (state) {
+    case "raw":
+      return t(lang, "state_raw");
+    case "cooked":
+      return t(lang, "state_cooked");
+    case "ready_to_eat":
+      return t(lang, "state_ready_to_eat");
+    case "unspecified":
+      return t(lang, "state_unspecified");
+    default:
+      return String(state || t(lang, "state_unspecified"));
+  }
 }
 
-function groupIngredientsByCourse(ingredients) {
-  const hasCourse = (ingredients || []).some((ing) => Boolean(ing.course));
+function localizeBudgetModeUsed(mode, lang) {
+  switch (mode) {
+    case "slot_standard":
+      return t(lang, "budget_used_slot_standard");
+    case "remaining_last_slot":
+      return t(lang, "budget_used_remaining_last_slot");
+    case "remaining_full":
+      return t(lang, "budget_used_remaining_full");
+    case "remaining_shared":
+      return t(lang, "budget_used_remaining_shared");
+    case "over_budget_light":
+      return t(lang, "budget_used_over_budget_light");
+    case "auto":
+      return t(lang, "budget_mode_auto");
+    case "remaining":
+      return t(lang, "budget_mode_remaining");
+    case "slot":
+      return t(lang, "budget_mode_slot");
+    default:
+      return String(mode || "");
+  }
+}
+
+function getPreParsedIngredients(item) {
+  if (!item) return [];
+  if (Array.isArray(item._parsedIngredients)) return item._parsedIngredients;
+  if (Array.isArray(item.ingredients)) return item.ingredients;
+  return [];
+}
+
+function getPreParsedRecipe(item) {
+  if (!item) return { prep_minutes: 20, steps: [], tips: "" };
+  if (item._parsedRecipe && typeof item._parsedRecipe === "object") {
+    return item._parsedRecipe;
+  }
+  return {
+    prep_minutes: Number(item.prep_minutes || 20),
+    steps: Array.isArray(item.steps) ? item.steps : [],
+    tips: typeof item.tips === "string" ? item.tips : "",
+  };
+}
+
+function groupIngredientsByCourse(ingredients, lang = "en") {
+  const list = Array.isArray(ingredients) ? ingredients : [];
+  const hasCourse = list.some((ing) => Boolean(ing?.course));
   if (!hasCourse) return null;
+  const fallbackCourse = t(lang, "plan_course_other");
   const groups = [];
   const byCourse = new Map();
-  for (const ing of ingredients || []) {
-    const label = (ing.course || "").trim() || "Altro";
+  for (const ing of list) {
+    const label = String(ing?.course || "").trim() || fallbackCourse;
     if (!byCourse.has(label)) {
       const bucket = [];
       byCourse.set(label, bucket);
@@ -59,25 +91,25 @@ function groupIngredientsByCourse(ingredients) {
 }
 
 function formatCompactIngLabel(ing, lang = "en") {
-  const name = String(ing.name || "");
-  const st = ing.preparation_state;
+  const name = String(ing?.name || "");
+  const st = ing?.preparation_state;
   let stateHint = "";
   if (st === "raw" || st === "cooked") {
-    const lbl = lang === "it" ? (st === "raw" ? "crudo" : "cotto") : st;
-    if (!name.toLowerCase().includes(lbl)) {
+    const lbl = localizePrepState(st, lang).toLowerCase();
+    if (lbl && !name.toLowerCase().includes(lbl)) {
       stateHint = ` (${lbl})`;
     }
   }
   const badge = isRecipeItem(ing) ? ` ${renderRecipeBadge(lang)}` : "";
-  return `${escapeHtml(name + stateHint)}${badge} ${round1(ing.grams)}g`;
+  const gramsStr = formatNumber(round1(ing?.grams), lang, 1);
+  return `${escapeHtml(name + stateHint)}${badge} ${escapeHtml(gramsStr)}g`;
 }
 
 function renderCompactIngredientsHtml(ingredients, lang = "en") {
-  const groups = groupIngredientsByCourse(ingredients);
+  const list = Array.isArray(ingredients) ? ingredients : [];
+  const groups = groupIngredientsByCourse(list, lang);
   if (!groups) {
-    return (ingredients || [])
-      .map((i) => formatCompactIngLabel(i, lang))
-      .join(" · ");
+    return list.map((i) => formatCompactIngLabel(i, lang)).join(" · ");
   }
   return groups
     .map(
@@ -89,60 +121,123 @@ function renderCompactIngredientsHtml(ingredients, lang = "en") {
     .join("");
 }
 
-function renderRecipeModal(host, lang, item) {
-  if (!item) {
-    host.innerHTML = "";
-    return;
-  }
-  const ingredients = parseJsonSafe(item.ingredients_json, item.ingredients || []);
-  const recipe = parseJsonSafe(item.recipe_json, {
-    prep_minutes: item.prep_minutes || 20,
-    steps: item.steps || [],
-    tips: item.tips || "",
-  });
-
-  host.innerHTML = `
-    <div class="modal-backdrop">
-      <div class="modal-panel">
-        <div class="modal-header">
-          <span>🍽️ ${escapeHtml(item.title)}</span>
-          <button type="button" class="secondary" id="close-recipe-modal">✕</button>
-        </div>
-        <div class="pills">
-          <span class="pill">⏱️ ${Number(recipe.prep_minutes || item.prep_minutes || 20)} min</span>
-          <span class="pill">${Math.round(item.macros?.kcal || 0)} kcal</span>
-          <span class="pill">P ${round1(item.macros?.protein_g)}g · C ${round1(item.macros?.carbs_g)}g · F ${round1(item.macros?.fat_g)}g · Fib ${round1(item.macros?.fiber_g || 0)}g</span>
-        </div>
-
-        <div class="section-title">${escapeHtml(t(lang, "ingredients_title"))}</div>
-        <div style="margin-bottom: 10px;">
-          ${ingredients
-            .map(
-              (ing) => `
-            <div class="meal-item-row">
-              <span>${ing.course ? `<span class="course-tag">${escapeHtml(ing.course)}</span> ` : ""}<strong>${escapeHtml(ing.name)}</strong>${ing.brand ? ` <span class="pill">${escapeHtml(ing.brand)}</span>` : ""}${isRecipeItem(ing) ? ` ${renderRecipeBadge(lang)}` : ""}</span>
-              <span><strong>${round1(ing.grams)} g</strong> (${escapeHtml(t(lang, `state_${ing.preparation_state}`) || ing.preparation_state)})</span>
-            </div>
-          `
-            )
-            .join("")}
-        </div>
-
-        ${
-          (recipe.steps || []).length
-            ? `<div class="section-title">${escapeHtml(t(lang, "recipe_steps_title"))}</div>
-               <ol style="padding-left: 20px; margin: 6px 0; font-size: 0.86rem;">
-                 ${recipe.steps.map((st) => `<li style="margin-bottom: 4px;">${escapeHtml(st)}</li>`).join("")}
-               </ol>`
-            : ""
-        }
-        ${recipe.tips ? `<div class="hint-text" style="margin-top: 8px;">💡 ${escapeHtml(recipe.tips)}</div>` : ""}
-      </div>
+/** Render accessible Plan sub-tab bar (Menu | Workouts). */
+export function renderPlanSubtabBar(lang = "en", subTab = "menu") {
+  const active = subTab === "workouts" ? "workouts" : "menu";
+  return `
+    <div class="subtab-bar" role="tablist" aria-label="${escapeHtml(t(lang, "tab_plan"))}">
+      <button
+        type="button"
+        role="tab"
+        id="plan-subtab-menu"
+        class="subtab-btn plan-subtab-btn ${active === "menu" ? "active" : ""}"
+        aria-selected="${active === "menu" ? "true" : "false"}"
+        aria-controls="plan-subtab-panel"
+        tabindex="${active === "menu" ? "0" : "-1"}"
+        data-subtab="menu"
+      >🍽️ ${escapeHtml(t(lang, "plan_subtab_menu"))}</button>
+      <button
+        type="button"
+        role="tab"
+        id="plan-subtab-workouts"
+        class="subtab-btn plan-subtab-btn ${active === "workouts" ? "active" : ""}"
+        aria-selected="${active === "workouts" ? "true" : "false"}"
+        aria-controls="plan-subtab-panel"
+        tabindex="${active === "workouts" ? "0" : "-1"}"
+        data-subtab="workouts"
+      >🏋️ ${escapeHtml(t(lang, "plan_subtab_workouts"))}</button>
     </div>
   `;
-  host.querySelector("#close-recipe-modal")?.addEventListener("click", () => {
-    host.innerHTML = "";
-  });
+}
+
+/** Populate an accessible modal handle (from components/modal.js) with recipe & scaled ingredients. */
+export function renderRecipeModal(modal, item, lang = "en") {
+  if (!modal?.bodyEl || !item) return;
+  const ingredients = getPreParsedIngredients(item);
+  const recipe = getPreParsedRecipe(item);
+  const macrosLine = formatMacroShort(item.macros, lang, { includeSugars: true });
+  const prepMinutes = Number(recipe.prep_minutes || item.prep_minutes || 20);
+  const kcal = Math.round(Number(item.macros?.kcal || 0));
+
+  modal.bodyEl.innerHTML = `
+    <div class="pills">
+      <span class="pill tabular">⏱️ ${escapeHtml(formatNumber(prepMinutes, lang, 0))} min</span>
+      <span class="pill tabular">${escapeHtml(formatNumber(kcal, lang, 0))} kcal</span>
+      ${macrosLine ? `<span class="pill tabular">${escapeHtml(macrosLine)}</span>` : ""}
+    </div>
+
+    <h3 class="section-title">${escapeHtml(t(lang, "ingredients_title"))}</h3>
+    <div>
+      ${ingredients
+        .map((ing) => {
+          const gramsStr = formatNumber(round1(ing.grams), lang, 1);
+          const stateLabel = localizePrepState(ing.preparation_state, lang);
+          return `
+            <div class="meal-item-row">
+              <span>${ing.course ? `<span class="course-tag">${escapeHtml(ing.course)}</span> ` : ""}<strong>${escapeHtml(ing.name)}</strong>${ing.brand ? ` <span class="pill">${escapeHtml(ing.brand)}</span>` : ""}${isRecipeItem(ing) ? ` ${renderRecipeBadge(lang)}` : ""}</span>
+              <span class="tabular"><strong>${escapeHtml(gramsStr)} g</strong> (${escapeHtml(stateLabel)})</span>
+            </div>
+          `;
+        })
+        .join("")}
+    </div>
+
+    ${
+      (recipe.steps || []).length
+        ? `<h3 class="section-title">${escapeHtml(t(lang, "recipe_steps_title"))}</h3>
+           <ol style="padding-left: 20px; margin: 4px 0; font-size: 0.86rem;">
+             ${recipe.steps.map((st) => `<li style="margin-bottom: 4px;">${escapeHtml(st)}</li>`).join("")}
+           </ol>`
+        : ""
+    }
+    ${recipe.tips ? `<div class="hint-text">💡 ${escapeHtml(recipe.tips)}</div>` : ""}
+  `;
+
+  if (modal.footerEl) {
+    modal.footerEl.innerHTML = `
+      <button type="button" class="secondary" id="plan-recipe-modal-close">${escapeHtml(t(lang, "close_btn"))}</button>
+    `;
+    modal.footerEl
+      .querySelector("#plan-recipe-modal-close")
+      ?.addEventListener("click", () => modal.close());
+  }
+}
+
+/** Populate an accessible modal handle confirming overwrite of an active meal plan. */
+export function renderOverwriteConfirmModal(modal, lang = "en", onConfirm = null) {
+  if (!modal?.bodyEl) return;
+  modal.bodyEl.innerHTML = `
+    <p style="margin: 0; font-size: 0.9rem; line-height: 1.45;">
+      ${escapeHtml(t(lang, "plan_overwrite_body"))}
+    </p>
+  `;
+  if (modal.footerEl) {
+    modal.footerEl.innerHTML = `
+      <button type="button" class="secondary" id="plan-overwrite-cancel-btn">${escapeHtml(t(lang, "cancel_btn"))}</button>
+      <button type="button" class="danger" id="plan-overwrite-confirm-btn" data-mutation-btn>${escapeHtml(t(lang, "plan_overwrite_confirm_btn"))}</button>
+    `;
+    modal.footerEl
+      .querySelector("#plan-overwrite-cancel-btn")
+      ?.addEventListener("click", () => modal.close());
+    modal.footerEl
+      .querySelector("#plan-overwrite-confirm-btn")
+      ?.addEventListener("click", () => {
+        onConfirm?.();
+        modal.close();
+      });
+  }
+}
+
+function setInlineError(container, selector, message) {
+  const el = container.querySelector(selector);
+  if (!el) return;
+  if (message) {
+    el.textContent = message;
+    el.hidden = false;
+  } else {
+    el.textContent = "";
+    el.hidden = true;
+  }
 }
 
 export function renderPlanView(
@@ -150,59 +245,78 @@ export function renderPlanView(
   planState,
   dashboard,
   uiState,
-  callbacks,
-  workoutState = { data: null, showForm: false }
+  callbacks = {},
+  opts = {}
 ) {
-  const lang = uiState.language;
-  const subTab = planState.subTab === "workouts" ? "workouts" : "menu";
+  if (!container) return;
 
-  const subTabHeader = `
-    <div class="subtab-bar">
-      <button type="button" class="subtab-btn plan-subtab-btn ${subTab === "menu" ? "active" : ""}" data-subtab="menu">🍽️ ${escapeHtml(t(lang, "plan_subtab_menu"))}</button>
-      <button type="button" class="subtab-btn plan-subtab-btn ${subTab === "workouts" ? "active" : ""}" data-subtab="workouts">🏋️ ${escapeHtml(t(lang, "plan_subtab_workouts"))}</button>
-    </div>
-  `;
+  const isOptsBag =
+    opts &&
+    typeof opts === "object" &&
+    ("signal" in opts || "includeSubtabs" in opts);
+  const includeSubtabs = isOptsBag ? opts.includeSubtabs !== false : true;
+  let signal = isOptsBag ? opts.signal || null : null;
 
-  if (subTab === "workouts") {
-    container.innerHTML = `${subTabHeader}<div id="workouts-subview-host"></div>`;
-    container.querySelectorAll(".plan-subtab-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        callbacks.onSwitchPlanSubTab?.(btn.getAttribute("data-subtab"));
-      });
-    });
-    renderWorkoutsSubview(
-      container.querySelector("#workouts-subview-host"),
-      workoutState,
-      dashboard,
-      uiState,
-      callbacks
+  if (!signal) {
+    const prevAbort = _containerAbortMap.get(container);
+    if (prevAbort) prevAbort.abort();
+    const localAbort = new AbortController();
+    _containerAbortMap.set(container, localAbort);
+    signal = localAbort.signal;
+  }
+
+  const lang = uiState?.language || "en";
+  const busy = Boolean(uiState?.busy);
+  const subTab = planState?.subTab === "workouts" ? "workouts" : "menu";
+  const subTabHeader = includeSubtabs ? renderPlanSubtabBar(lang, subTab) : "";
+
+  if (includeSubtabs && subTab === "workouts") {
+    container.innerHTML = `${subTabHeader}<div id="plan-subtab-panel" role="tabpanel" aria-labelledby="plan-subtab-workouts"></div>`;
+    container.addEventListener(
+      "click",
+      (ev) => {
+        const tabBtn = ev.target?.closest?.(".plan-subtab-btn");
+        if (tabBtn) {
+          callbacks.onSwitchPlanSubTab?.(tabBtn.getAttribute("data-subtab"));
+        }
+      },
+      { signal }
     );
     return;
   }
 
   const llmEnabled = Boolean(dashboard?.llm_enabled);
-  const slots = dashboard?.person?.meal_slots || [{ name: "Breakfast" }, { name: "Lunch" }, { name: "Snack" }, { name: "Dinner" }];
-  const plan = planState.plan || null;
+  const slots = dashboard?.person?.meal_slots || [
+    { name: "Breakfast" },
+    { name: "Lunch" },
+    { name: "Snack" },
+    { name: "Dinner" },
+  ];
+  const defaultSuggestSlot = pickDefaultSlotForNow(slots);
+  const plan = planState?.plan || null;
   const days = plan?.days || [];
-  const selectedDate = planState.selectedDate || (days[0]?.plan_date || dashboard?.date);
+  const selectedDate = planState?.selectedDate || days[0]?.plan_date || dashboard?.date;
   const activeDay = days.find((d) => d.plan_date === selectedDate) || days[0] || null;
-  const suggestions = planState.suggestions || [];
-  const suggestMeta = planState.suggestMeta || null;
-  const budgetModeVal = planState.suggestBudgetMode || "auto";
+  const suggestions = planState?.suggestions || [];
+  const suggestMeta = planState?.suggestMeta || null;
+  const budgetModeVal = planState?.suggestBudgetMode || "auto";
   const sugTarget = suggestMeta?.target_macros || suggestions[0]?.target_macros || null;
   const sugModeUsed = suggestMeta?.budget_mode_used || suggestions[0]?.budget_mode || "auto";
   const sugSlotLabel = suggestMeta?.meal_slot || suggestions[0]?.meal_slot || "";
-  const feedbackByTitle = planState.feedbackByTitle || {};
+  const feedbackByTitle = planState?.feedbackByTitle || {};
+  const feedbackIdsByTitle = planState?.feedbackIdsByTitle || {};
+  const genErr = planState?.errors?.generate || "";
+  const sugErr = planState?.errors?.suggest || "";
 
   container.innerHTML = `
     ${subTabHeader}
     <div class="controls-row" style="margin-bottom: 10px;">
-      <button type="button" id="toggle-gen-plan-btn" ${!llmEnabled || uiState.busy ? "disabled" : ""}>📅 ${escapeHtml(t(lang, "generate_plan_btn"))}</button>
-      <button type="button" class="secondary" id="toggle-suggest-btn" ${!llmEnabled || uiState.busy ? "disabled" : ""}>🍳 ${escapeHtml(t(lang, "suggest_meal_btn"))}</button>
+      <button type="button" id="toggle-gen-plan-btn" ${llmEnabled ? "data-mutation-btn" : ""} ${!llmEnabled || busy ? "disabled" : ""}>📅 ${escapeHtml(t(lang, "generate_plan_btn"))}</button>
+      <button type="button" class="secondary" id="toggle-suggest-btn" ${llmEnabled ? "data-mutation-btn" : ""} ${!llmEnabled || busy ? "disabled" : ""}>🍳 ${escapeHtml(t(lang, "suggest_meal_btn"))}</button>
       ${
         activeDay
-          ? `<button type="button" class="secondary" id="plan-rebalance-btn" ${uiState.busy ? "disabled" : ""}>⚖️ ${escapeHtml(t(lang, "rebalance_today_btn"))}</button>
-             <button type="button" class="secondary" id="plan-smooth-btn" ${uiState.busy ? "disabled" : ""}>📆 ${escapeHtml(t(lang, "smooth_multiday_btn"))}</button>`
+          ? `<button type="button" class="secondary" id="plan-rebalance-btn" data-mutation-btn ${busy ? "disabled" : ""}>⚖️ ${escapeHtml(t(lang, "rebalance_today_btn"))}</button>
+             <button type="button" class="secondary" id="plan-smooth-btn" data-mutation-btn ${busy ? "disabled" : ""}>📆 ${escapeHtml(t(lang, "smooth_multiday_btn"))}</button>`
           : ""
       }
     </div>
@@ -210,27 +324,28 @@ export function renderPlanView(
     ${!llmEnabled ? `<div class="hint-text" style="margin-bottom: 8px;">${escapeHtml(t(lang, "llm_disabled_hint"))}</div>` : ""}
 
     ${
-      planState.showGenerateForm
+      planState?.showGenerateForm
         ? `
-      <div class="meal-card" style="margin-bottom: 12px;">
+      <div class="meal-card" id="plan-generate-form" style="margin-bottom: 12px;">
         <div class="form-grid">
           <div class="form-field">
-            <label>${escapeHtml(t(lang, "plan_days_label"))}</label>
+            <label for="gen-days">${escapeHtml(t(lang, "plan_days_label"))}</label>
             <input type="number" min="1" max="7" id="gen-days" value="7" />
           </div>
           <div class="form-field" style="justify-content: flex-end;">
-            <label style="display:flex;align-items:center;gap:6px;">
+            <label for="gen-meal-prep" style="display:flex;align-items:center;gap:6px;">
               <input type="checkbox" id="gen-meal-prep" />
               <span>${escapeHtml(t(lang, "meal_prep_label"))}</span>
             </label>
           </div>
           <div class="form-field full">
-            <label>${escapeHtml(t(lang, "plan_notes_label"))}</label>
+            <label for="gen-notes">${escapeHtml(t(lang, "plan_notes_label"))}</label>
             <input type="text" id="gen-notes" placeholder="${escapeHtml(t(lang, "swap_instruction_placeholder"))}" />
           </div>
         </div>
+        <div id="gen-plan-error" class="inline-error" role="alert" ${genErr ? "" : "hidden"}>${escapeHtml(genErr)}</div>
         <div class="meal-actions">
-          <button type="button" class="success" id="submit-gen-plan-btn" ${uiState.busy ? "disabled" : ""}>${escapeHtml(t(lang, "generate_now_btn"))}</button>
+          <button type="button" class="success" id="submit-gen-plan-btn" data-mutation-btn ${busy ? "disabled" : ""}>${escapeHtml(t(lang, "generate_now_btn"))}</button>
           <button type="button" class="secondary" id="cancel-gen-plan-btn">${escapeHtml(t(lang, "cancel_btn"))}</button>
         </div>
       </div>
@@ -239,27 +354,27 @@ export function renderPlanView(
     }
 
     ${
-      planState.showSuggestForm
+      planState?.showSuggestForm
         ? `
-      <div class="meal-card" style="margin-bottom: 12px;">
+      <div class="meal-card" id="plan-suggest-form" style="margin-bottom: 12px;">
         <div class="form-grid">
           <div class="form-field">
-            <label>${escapeHtml(t(lang, "meal_slot_label"))}</label>
+            <label for="sug-slot">${escapeHtml(t(lang, "meal_slot_label"))}</label>
             <select id="sug-slot">
               ${slots
                 .map(
                   (s) =>
-                    `<option value="${escapeHtml(s.name)}" ${s.name === pickDefaultSlotForNow(slots) ? "selected" : ""}>${escapeHtml(s.name)}</option>`
+                    `<option value="${escapeHtml(s.name)}" ${s.name === defaultSuggestSlot ? "selected" : ""}>${escapeHtml(s.name)}</option>`
                 )
                 .join("")}
             </select>
           </div>
           <div class="form-field">
-            <label>${escapeHtml(t(lang, "max_time_label"))}</label>
+            <label for="sug-max-min">${escapeHtml(t(lang, "max_time_label"))}</label>
             <input type="number" min="5" max="120" step="5" id="sug-max-min" value="25" />
           </div>
           <div class="form-field full">
-            <label>${escapeHtml(t(lang, "budget_mode_label"))}</label>
+            <label for="sug-budget-mode">${escapeHtml(t(lang, "budget_mode_label"))}</label>
             <select id="sug-budget-mode">
               <option value="auto" ${budgetModeVal === "auto" ? "selected" : ""}>${escapeHtml(t(lang, "budget_mode_auto"))}</option>
               <option value="remaining" ${budgetModeVal === "remaining" ? "selected" : ""}>${escapeHtml(t(lang, "budget_mode_remaining"))}</option>
@@ -267,11 +382,13 @@ export function renderPlanView(
             </select>
           </div>
           <div class="form-field full">
+            <label for="sug-hint">${escapeHtml(t(lang, "plan_notes_label"))}</label>
             <input type="text" id="sug-hint" placeholder="${escapeHtml(t(lang, "suggest_hint_placeholder"))}" />
           </div>
         </div>
+        <div id="sug-meal-error" class="inline-error" role="alert" ${sugErr ? "" : "hidden"}>${escapeHtml(sugErr)}</div>
         <div class="meal-actions">
-          <button type="button" class="success" id="submit-suggest-btn" ${uiState.busy ? "disabled" : ""}>${escapeHtml(t(lang, "suggest_meal_btn"))}</button>
+          <button type="button" class="success" id="submit-suggest-btn" data-mutation-btn ${busy ? "disabled" : ""}>${escapeHtml(t(lang, "suggest_meal_btn"))}</button>
           <button type="button" class="secondary" id="cancel-suggest-btn">${escapeHtml(t(lang, "cancel_btn"))}</button>
         </div>
       </div>
@@ -281,45 +398,51 @@ export function renderPlanView(
 
     ${
       suggestions.length
-        ? `<div class="section-title">🍳 ${escapeHtml(
-            t(lang, "suggest_options_banner", {
-              count: suggestions.length,
-              slot: sugSlotLabel || t(lang, "meal_slot_label"),
-            })
-          )}</div>
+        ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0 8px;">
+             <h3 class="section-title" style="margin:0;">🍳 ${escapeHtml(
+               t(lang, "suggest_options_banner", {
+                 count: suggestions.length,
+                 slot: sugSlotLabel || t(lang, "meal_slot_label"),
+               })
+             )}</h3>
+             <button type="button" class="chip-btn" id="plan-dismiss-suggestions-btn" aria-label="${escapeHtml(t(lang, "plan_dismiss_suggestions_btn"))}">✕ ${escapeHtml(t(lang, "plan_dismiss_suggestions_btn"))}</button>
+           </div>
            ${
              sugTarget
                ? `<div class="suggest-banner">
-                    <span>🎯 ${escapeHtml(t(lang, "target"))}: <strong>${Math.round(sugTarget.kcal)} kcal</strong> (P ${round1(sugTarget.protein_g)}g · C ${round1(sugTarget.carbs_g)}g · F ${round1(sugTarget.fat_g)}g)</span>
-                    <span class="pill">${escapeHtml(t(lang, `budget_used_${sugModeUsed}`) || sugModeUsed)}</span>
+                    <span class="tabular">🎯 ${escapeHtml(t(lang, "target"))}: <strong>${escapeHtml(formatNumber(Math.round(sugTarget.kcal || 0), lang, 0))} kcal</strong> (${escapeHtml(formatMacroShort(sugTarget, lang, { includeSugars: false }))})</span>
+                    <span class="pill">${escapeHtml(localizeBudgetModeUsed(sugModeUsed, lang))}</span>
                   </div>`
                : ""
            }
            ${suggestions
-             .map(
-               (sug, idx) => `
-             <div class="meal-card planned">
-               <div class="meal-header">
-                 <span>
-                   ${escapeHtml(sug.title)}
-                   <span class="pill">⏱️ ${sug.prep_minutes}m</span>
-                   ${sug.macro_fit_warning ? `<span class="pill warn">⚠️ ${escapeHtml(t(lang, "fit_warning_badge"))}</span>` : ""}
-                 </span>
-                 <span>${Math.round(sug.macros.kcal)} kcal</span>
-               </div>
-               <div class="meal-item-meta">
-                 P ${round1(sug.macros.protein_g)}g · C ${round1(sug.macros.carbs_g)}g · F ${round1(sug.macros.fat_g)}g · Fib ${round1(sug.macros.fiber_g || 0)}g
-               </div>
-               <div class="meal-item-meta" style="margin-top:4px;">
-                 ${renderCompactIngredientsHtml(sug.ingredients || [], lang)}
-               </div>
-               <div class="meal-actions">
-                 <button type="button" class="secondary view-sug-recipe-btn" data-idx="${idx}">${escapeHtml(t(lang, "recipe_btn"))}</button>
-                 <button type="button" class="success log-sug-btn" data-idx="${idx}">${escapeHtml(t(lang, "log_as_eaten_btn"))}</button>
-               </div>
-             </div>
-           `
-             )
+             .map((sug, idx) => {
+               const sugIngs = getPreParsedIngredients(sug);
+               const sugMacros = formatMacroShort(sug.macros, lang, { includeSugars: true });
+               return `
+                 <div class="meal-card planned">
+                   <div class="meal-header">
+                     <span>
+                       ${escapeHtml(sug.title)}
+                       <span class="pill tabular">⏱️ ${escapeHtml(formatNumber(sug.prep_minutes || 20, lang, 0))}m</span>
+                       ${sug.macro_fit_warning ? `<span class="pill warn">⚠️ ${escapeHtml(t(lang, "fit_warning_badge"))}</span>` : ""}
+                     </span>
+                     <span class="tabular">${escapeHtml(formatNumber(Math.round(sug.macros?.kcal || 0), lang, 0))} kcal</span>
+                   </div>
+                   <div class="meal-item-meta tabular">
+                     ${escapeHtml(sugMacros)}
+                   </div>
+                   <div class="meal-item-meta" style="margin-top:4px;">
+                     ${renderCompactIngredientsHtml(sugIngs, lang)}
+                   </div>
+                   <div class="meal-actions">
+                     <button type="button" class="secondary view-sug-recipe-btn" data-idx="${idx}">${escapeHtml(t(lang, "recipe_btn"))}</button>
+                     <button type="button" class="success log-sug-btn" data-mutation-btn data-idx="${idx}" ${busy ? "disabled" : ""}>${escapeHtml(t(lang, "log_as_eaten_btn"))}</button>
+                     <button type="button" class="secondary dismiss-sug-btn" data-idx="${idx}" aria-label="${escapeHtml(t(lang, "plan_dismiss_suggestions_btn"))} ${escapeHtml(sug.title)}">${escapeHtml(t(lang, "plan_dismiss_suggestions_btn"))}</button>
+                   </div>
+                 </div>
+               `;
+             })
              .join("")}`
         : ""
     }
@@ -329,37 +452,46 @@ export function renderPlanView(
         ? `
       <div class="day-strip">
         ${days
-          .map(
-            (d) => `
-          <button type="button" class="day-pill ${d.plan_date === activeDay?.plan_date ? "active" : ""}" data-date="${escapeHtml(d.plan_date)}">
-            <div><strong>${escapeHtml(d.plan_date.slice(5))}</strong></div>
-            <div>${Math.round(d.target_macros.kcal)} kcal</div>
-          </button>
-        `
-          )
+          .map((d) => {
+            const isSelectedDay = d.plan_date === activeDay?.plan_date;
+            return `
+              <button
+                type="button"
+                class="day-pill ${isSelectedDay ? "active" : ""}"
+                data-date="${escapeHtml(d.plan_date)}"
+                aria-pressed="${isSelectedDay ? "true" : "false"}"
+              >
+                <div><strong>${escapeHtml(formatDayPill(d.plan_date, lang))}</strong></div>
+                <div class="tabular">${escapeHtml(formatNumber(Math.round(d.target_macros?.kcal || 0), lang, 0))} kcal</div>
+              </button>
+            `;
+          })
           .join("")}
       </div>
       ${
         activeDay
           ? `
         <div class="pills">
-          <span class="pill">🎯 ${Math.round(activeDay.target_macros.kcal)} kcal · P ${round1(activeDay.target_macros.protein_g)}g · C ${round1(activeDay.target_macros.carbs_g)}g · F ${round1(activeDay.target_macros.fat_g)}g · Fib ${round1(activeDay.target_macros.fiber_g || 0)}g</span>
+          <span class="pill tabular">🎯 ${escapeHtml(formatNumber(Math.round(activeDay.target_macros?.kcal || 0), lang, 0))} kcal · ${escapeHtml(formatMacroShort(activeDay.target_macros, lang, { includeSugars: false }))}</span>
         </div>
         ${(activeDay.items || [])
           .map((item, idx) => {
-            const ings = parseJsonSafe(item.ingredients_json, []);
+            const ings = getPreParsedIngredients(item);
             const isConsumed = item.status === "consumed";
             const isCovered = item.status === "planned" && Boolean(item.covered_by_log);
             const isInactive = isConsumed || isCovered;
-            const isSwapping = planState.swappingItemId === item.plan_item_id;
-            const dishRating =
-              feedbackByTitle[String(item.title || "").trim().toLowerCase()] || null;
+            const isSwapping = planState?.swappingItemId === item.plan_item_id;
+            const normTitle = String(item.title || "").trim().toLowerCase();
+            const dishRating = feedbackByTitle[normTitle] || null;
+            const dishFeedbackId = feedbackIdsByTitle[normTitle] || "";
             const statusIcon = isConsumed ? "✅" : isCovered ? "🔄" : "📋";
             const statusBadge = isConsumed
               ? `<span class="pill good">${escapeHtml(t(lang, "consumed_badge"))}</span>`
               : isCovered
                 ? `<span class="pill">${escapeHtml(t(lang, "replaced_by_log_badge"))}</span>`
                 : "";
+            const macroSummary = formatMacroShort(item.macros, lang, { includeSugars: true });
+            const safeItemId = escapeHtml(item.plan_item_id);
             return `
               <div class="meal-card ${isCovered ? "covered" : isConsumed ? "" : "planned"}">
                 <div class="meal-header">
@@ -368,10 +500,10 @@ export function renderPlanView(
                     ${statusBadge}
                     ${item.macro_fit_warning ? `<span class="pill warn">⚠️ ${escapeHtml(t(lang, "fit_warning_badge"))}</span>` : ""}
                   </span>
-                  <span>${Math.round(item.macros.kcal)} kcal</span>
+                  <span class="tabular">${escapeHtml(formatNumber(Math.round(item.macros?.kcal || 0), lang, 0))} kcal</span>
                 </div>
-                <div class="meal-item-meta">
-                  ⏱️ ${item.prep_minutes}m · P ${round1(item.macros.protein_g)}g C ${round1(item.macros.carbs_g)}g F ${round1(item.macros.fat_g)}g Fib ${round1(item.macros.fiber_g || 0)}g
+                <div class="meal-item-meta tabular">
+                  ⏱️ ${escapeHtml(formatNumber(item.prep_minutes || 20, lang, 0))}m · ${escapeHtml(macroSummary)}
                 </div>
                 <div class="meal-item-meta" style="margin-top:4px;">
                   ${renderCompactIngredientsHtml(ings, lang)}
@@ -380,19 +512,66 @@ export function renderPlanView(
                   isSwapping
                     ? `
                   <div class="quick-input-row" style="margin-top:8px;">
-                    <input type="text" id="swap-instr-${escapeHtml(item.plan_item_id)}" placeholder="${escapeHtml(t(lang, "swap_instruction_placeholder"))}" />
-                    <button type="button" class="success confirm-swap-btn" data-id="${escapeHtml(item.plan_item_id)}">${escapeHtml(t(lang, "swap_btn"))}</button>
+                    <label class="sr-only" for="swap-instr-${safeItemId}">${escapeHtml(t(lang, "swap_instruction_placeholder"))}</label>
+                    <input type="text" class="plan-swap-input" id="swap-instr-${safeItemId}" data-id="${safeItemId}" placeholder="${escapeHtml(t(lang, "swap_instruction_placeholder"))}" />
+                    <button type="button" class="success confirm-swap-btn" data-mutation-btn data-id="${safeItemId}" ${busy ? "disabled" : ""}>${escapeHtml(t(lang, "swap_btn"))}</button>
                     <button type="button" class="secondary cancel-swap-btn">${escapeHtml(t(lang, "cancel_btn"))}</button>
                   </div>
                 `
                     : `
                   <div class="meal-actions">
                     <button type="button" class="secondary view-plan-recipe-btn" data-idx="${idx}">${escapeHtml(t(lang, "recipe_btn"))}</button>
-                    ${!isInactive ? `<button type="button" class="success promote-plan-btn" data-id="${escapeHtml(item.plan_item_id)}">${escapeHtml(t(lang, "log_as_eaten_btn"))}</button>` : ""}
-                    ${!isInactive && llmEnabled ? `<button type="button" class="secondary start-swap-btn" data-id="${escapeHtml(item.plan_item_id)}">${escapeHtml(t(lang, "swap_btn"))}</button>` : ""}
-                    <button type="button" class="chip-btn fb-btn ${dishRating === "like" ? "active" : ""}" data-title="${escapeHtml(item.title)}" data-rating="like" title="${escapeHtml(t(lang, "feedback_rating_like"))}">👍</button>
-                    <button type="button" class="chip-btn fb-btn ${dishRating === "dislike" ? "active" : ""}" data-title="${escapeHtml(item.title)}" data-rating="dislike" title="${escapeHtml(t(lang, "feedback_rating_dislike"))}">👎</button>
-                    <button type="button" class="chip-btn fb-btn ${dishRating === "never_suggest" ? "active" : ""}" data-title="${escapeHtml(item.title)}" data-rating="never_suggest" title="${escapeHtml(t(lang, "feedback_rating_never_suggest"))}">🚫</button>
+                    ${
+                      !isInactive
+                        ? `<button type="button" class="success promote-plan-btn" data-mutation-btn data-id="${safeItemId}" data-scale="1.0" ${busy ? "disabled" : ""}>${escapeHtml(t(lang, "log_as_eaten_btn"))}</button>
+                           <button type="button" class="secondary promote-plan-btn" data-mutation-btn data-id="${safeItemId}" data-scale="0.75" aria-label="${escapeHtml(t(lang, "log_as_eaten_btn"))} 0.75×" ${busy ? "disabled" : ""}>0.75×</button>
+                           <button type="button" class="secondary promote-plan-btn" data-mutation-btn data-id="${safeItemId}" data-scale="1.25" aria-label="${escapeHtml(t(lang, "log_as_eaten_btn"))} 1.25×" ${busy ? "disabled" : ""}>1.25×</button>`
+                        : ""
+                    }
+                    ${
+                      !isInactive && llmEnabled
+                        ? `<button type="button" class="secondary start-swap-btn" data-mutation-btn data-id="${safeItemId}" ${busy ? "disabled" : ""}>${escapeHtml(t(lang, "swap_btn"))}</button>`
+                        : ""
+                    }
+                    <button
+                      type="button"
+                      class="chip-btn fb-btn ${dishRating === "like" ? "active" : ""}"
+                      data-mutation-btn
+                      data-title="${escapeHtml(item.title)}"
+                      data-rating="like"
+                      data-active="${dishRating === "like" ? "1" : "0"}"
+                      data-feedback-id="${escapeHtml(dishFeedbackId)}"
+                      aria-label="${escapeHtml(t(lang, "feedback_rating_like"))}: ${escapeHtml(item.title)}"
+                      aria-pressed="${dishRating === "like" ? "true" : "false"}"
+                      title="${escapeHtml(t(lang, "feedback_rating_like"))}"
+                      ${busy ? "disabled" : ""}
+                    >👍</button>
+                    <button
+                      type="button"
+                      class="chip-btn fb-btn ${dishRating === "dislike" ? "active" : ""}"
+                      data-mutation-btn
+                      data-title="${escapeHtml(item.title)}"
+                      data-rating="dislike"
+                      data-active="${dishRating === "dislike" ? "1" : "0"}"
+                      data-feedback-id="${escapeHtml(dishFeedbackId)}"
+                      aria-label="${escapeHtml(t(lang, "feedback_rating_dislike"))}: ${escapeHtml(item.title)}"
+                      aria-pressed="${dishRating === "dislike" ? "true" : "false"}"
+                      title="${escapeHtml(t(lang, "feedback_rating_dislike"))}"
+                      ${busy ? "disabled" : ""}
+                    >👎</button>
+                    <button
+                      type="button"
+                      class="chip-btn fb-btn ${dishRating === "never_suggest" ? "active" : ""}"
+                      data-mutation-btn
+                      data-title="${escapeHtml(item.title)}"
+                      data-rating="never_suggest"
+                      data-active="${dishRating === "never_suggest" ? "1" : "0"}"
+                      data-feedback-id="${escapeHtml(dishFeedbackId)}"
+                      aria-label="${escapeHtml(t(lang, "feedback_rating_never_suggest"))}: ${escapeHtml(item.title)}"
+                      aria-pressed="${dishRating === "never_suggest" ? "true" : "false"}"
+                      title="${escapeHtml(t(lang, "feedback_rating_never_suggest"))}"
+                      ${busy ? "disabled" : ""}
+                    >🚫</button>
                   </div>
                 `
                 }
@@ -404,113 +583,211 @@ export function renderPlanView(
           : ""
       }
     `
-        : `<div class="hint-text">${escapeHtml(t(lang, "no_plan_yet"))}</div>`
+        : `<div class="empty-state">${escapeHtml(t(lang, "no_plan_yet"))}</div>`
     }
-
-    <div id="recipe-modal-host"></div>
   `;
 
-  container.querySelectorAll(".plan-subtab-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      callbacks.onSwitchPlanSubTab?.(btn.getAttribute("data-subtab"));
-    });
-  });
-
-  container.querySelector("#toggle-gen-plan-btn")?.addEventListener("click", callbacks.onToggleGenerate);
-  container.querySelector("#cancel-gen-plan-btn")?.addEventListener("click", callbacks.onToggleGenerate);
-  container.querySelector("#toggle-suggest-btn")?.addEventListener("click", callbacks.onToggleSuggest);
-  container.querySelector("#cancel-suggest-btn")?.addEventListener("click", callbacks.onToggleSuggest);
-
-  container.querySelector("#submit-gen-plan-btn")?.addEventListener("click", () => {
-    const numDays = Number(container.querySelector("#gen-days")?.value || 7);
+  const submitGenerateForm = () => {
+    if (container.querySelector("#submit-gen-plan-btn")?.disabled) return;
+    const rawDays = Number(container.querySelector("#gen-days")?.value);
+    if (!Number.isFinite(rawDays) || rawDays < 1 || rawDays > 7) {
+      setInlineError(container, "#gen-plan-error", t(lang, "validation_positive_number"));
+      container.querySelector("#gen-days")?.focus();
+      return;
+    }
+    setInlineError(container, "#gen-plan-error", "");
     const mealPrep = Boolean(container.querySelector("#gen-meal-prep")?.checked);
     const notes = (container.querySelector("#gen-notes")?.value || "").trim();
-    callbacks.onGeneratePlan({ num_days: numDays, meal_prep_mode: mealPrep, notes });
-  });
+    callbacks.onGeneratePlan?.({
+      num_days: Math.round(rawDays),
+      meal_prep_mode: mealPrep,
+      notes,
+    });
+  };
 
-  container.querySelector("#submit-suggest-btn")?.addEventListener("click", () => {
+  const submitSuggestForm = () => {
+    if (container.querySelector("#submit-suggest-btn")?.disabled) return;
     const slot = container.querySelector("#sug-slot")?.value || "";
-    const maxMin = Number(container.querySelector("#sug-max-min")?.value || 25);
+    const maxMin = Number(container.querySelector("#sug-max-min")?.value);
+    if (!Number.isFinite(maxMin) || maxMin < 1 || maxMin > 480) {
+      setInlineError(container, "#sug-meal-error", t(lang, "validation_positive_number"));
+      container.querySelector("#sug-max-min")?.focus();
+      return;
+    }
+    setInlineError(container, "#sug-meal-error", "");
     const budgetMode = container.querySelector("#sug-budget-mode")?.value || "auto";
     const hint = (container.querySelector("#sug-hint")?.value || "").trim();
-    callbacks.onSuggestMeal({
+    callbacks.onSuggestMeal?.({
       meal_slot: slot,
-      max_cook_minutes: maxMin,
+      max_cook_minutes: Math.round(maxMin),
       budget_mode: budgetMode,
       hint,
     });
-  });
+  };
 
-  container.querySelectorAll(".day-pill").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      callbacks.onSelectDate(btn.getAttribute("data-date"));
-    });
-  });
-
-  container.querySelectorAll(".view-plan-recipe-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const idx = Number(btn.getAttribute("data-idx"));
-      const item = activeDay?.items?.[idx];
-      renderRecipeModal(container.querySelector("#recipe-modal-host"), lang, item);
-    });
-  });
-
-  container.querySelectorAll(".view-sug-recipe-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const idx = Number(btn.getAttribute("data-idx"));
-      renderRecipeModal(container.querySelector("#recipe-modal-host"), lang, suggestions[idx]);
-    });
-  });
-
-  container.querySelectorAll(".log-sug-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const idx = Number(btn.getAttribute("data-idx"));
-      const sug = suggestions[idx];
-      if (sug) callbacks.onLogSuggestion(sug);
-    });
-  });
-
-  container.querySelectorAll(".promote-plan-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      callbacks.onPromotePlanMeal(btn.getAttribute("data-id"), 1.0);
-    });
-  });
-
-  container.querySelectorAll(".start-swap-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      callbacks.onStartSwap(btn.getAttribute("data-id"));
-    });
-  });
-  container.querySelectorAll(".cancel-swap-btn").forEach((btn) => {
-    btn.addEventListener("click", () => callbacks.onStartSwap(null));
-  });
-  container.querySelectorAll(".confirm-swap-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = btn.getAttribute("data-id");
-      const instr = (container.querySelector(`#swap-instr-${id}`)?.value || "").trim();
-      callbacks.onSwapPlanMeal(id, instr);
-    });
-  });
-
-  const confirmLabel = t(lang, "confirm_delete_btn");
-  container.querySelectorAll(".fb-btn").forEach((btn) => {
-    const title = btn.getAttribute("data-title");
-    const rating = btn.getAttribute("data-rating");
-    if (rating === "never_suggest") {
-      wireTwoTapConfirm(btn, confirmLabel, () => {
-        callbacks.onSetFeedback(title, rating);
-      });
-    } else {
-      btn.addEventListener("click", () => {
-        callbacks.onSetFeedback(title, rating);
-      });
+  const submitFeedback = (btn) => {
+    const title = btn.getAttribute("data-title") || "";
+    const rating = btn.getAttribute("data-rating") || "";
+    const isActive = btn.getAttribute("data-active") === "1";
+    const feedbackId = btn.getAttribute("data-feedback-id") || "";
+    if (!title || !rating) return;
+    if (isActive && feedbackId && typeof callbacks.onDeleteFeedback === "function") {
+      callbacks.onDeleteFeedback(feedbackId, title);
+      return;
     }
-  });
+    const saveFn = callbacks.onSaveFeedback || callbacks.onSetFeedback;
+    saveFn?.(title, rating);
+  };
 
-  container.querySelector("#plan-rebalance-btn")?.addEventListener("click", () => {
-    callbacks.onRebalance({ date: activeDay?.plan_date });
+  // Wire two-tap confirmation on destructive "never_suggest" feedback chips.
+  const confirmLabel = t(lang, "confirm_delete_btn");
+  const twoTapCleanups = [];
+  container.querySelectorAll('.fb-btn[data-rating="never_suggest"]').forEach((btn) => {
+    twoTapCleanups.push(
+      wireTwoTapConfirm(btn, {
+        confirmLabel,
+        signal,
+        onConfirm: () => submitFeedback(btn),
+      })
+    );
   });
-  container.querySelector("#plan-smooth-btn")?.addEventListener("click", () => {
-    callbacks.onRebalance({ date: activeDay?.plan_date, spread_days: 3 });
-  });
+  if (twoTapCleanups.length > 0) {
+    signal.addEventListener(
+      "abort",
+      () => {
+        for (const cleanup of twoTapCleanups) cleanup();
+      },
+      { once: true }
+    );
+  }
+
+  // Delegated click handler for all menu interactions.
+  container.addEventListener(
+    "click",
+    (ev) => {
+      const target = ev.target?.closest?.("button");
+      if (!target || !container.contains(target)) return;
+
+      if (target.classList.contains("plan-subtab-btn")) {
+        callbacks.onSwitchPlanSubTab?.(target.getAttribute("data-subtab"));
+        return;
+      }
+      if (target.id === "toggle-gen-plan-btn" || target.id === "cancel-gen-plan-btn") {
+        callbacks.onToggleGenerate?.();
+        return;
+      }
+      if (target.id === "toggle-suggest-btn" || target.id === "cancel-suggest-btn") {
+        callbacks.onToggleSuggest?.();
+        return;
+      }
+      if (target.id === "submit-gen-plan-btn") {
+        submitGenerateForm();
+        return;
+      }
+      if (target.id === "submit-suggest-btn") {
+        submitSuggestForm();
+        return;
+      }
+      if (target.id === "plan-dismiss-suggestions-btn") {
+        callbacks.onDismissSuggestions?.();
+        return;
+      }
+      if (target.classList.contains("dismiss-sug-btn")) {
+        const idx = Number(target.getAttribute("data-idx"));
+        if (typeof callbacks.onDismissSuggestion === "function") {
+          callbacks.onDismissSuggestion(idx);
+        } else {
+          callbacks.onDismissSuggestions?.();
+        }
+        return;
+      }
+      if (target.classList.contains("day-pill")) {
+        callbacks.onSelectDate?.(target.getAttribute("data-date"));
+        return;
+      }
+      if (target.classList.contains("view-plan-recipe-btn")) {
+        const idx = Number(target.getAttribute("data-idx"));
+        const item = activeDay?.items?.[idx];
+        if (item) callbacks.onOpenRecipeModal?.(item);
+        return;
+      }
+      if (target.classList.contains("view-sug-recipe-btn")) {
+        const idx = Number(target.getAttribute("data-idx"));
+        const sug = suggestions[idx];
+        if (sug) callbacks.onOpenRecipeModal?.(sug);
+        return;
+      }
+      if (target.classList.contains("log-sug-btn")) {
+        const idx = Number(target.getAttribute("data-idx"));
+        const sug = suggestions[idx];
+        if (sug) callbacks.onLogSuggestion?.(sug, 1.0);
+        return;
+      }
+      if (target.classList.contains("promote-plan-btn")) {
+        const itemId = target.getAttribute("data-id");
+        const scale = Number(target.getAttribute("data-scale") || 1.0);
+        if (itemId) callbacks.onPromotePlanMeal?.(itemId, scale);
+        return;
+      }
+      if (target.classList.contains("start-swap-btn")) {
+        callbacks.onStartSwap?.(target.getAttribute("data-id"));
+        return;
+      }
+      if (target.classList.contains("cancel-swap-btn")) {
+        callbacks.onStartSwap?.(null);
+        return;
+      }
+      if (target.classList.contains("confirm-swap-btn")) {
+        const id = target.getAttribute("data-id");
+        const row = target.closest(".quick-input-row");
+        const instr = (row?.querySelector("input")?.value || "").trim();
+        if (id) callbacks.onSwapPlanMeal?.(id, instr);
+        return;
+      }
+      if (target.classList.contains("fb-btn")) {
+        // "never_suggest" is wired separately with wireTwoTapConfirm above.
+        if (target.getAttribute("data-rating") === "never_suggest") return;
+        submitFeedback(target);
+        return;
+      }
+      if (target.id === "plan-rebalance-btn") {
+        callbacks.onRebalance?.({ date: activeDay?.plan_date });
+        return;
+      }
+      if (target.id === "plan-smooth-btn") {
+        callbacks.onRebalance?.({ date: activeDay?.plan_date, spread_days: 3 });
+      }
+    },
+    { signal }
+  );
+
+  // Delegated Enter-to-submit for forms and inline swap input.
+  container.addEventListener(
+    "keydown",
+    (ev) => {
+      if (ev.key !== "Enter") return;
+      const el = ev.target;
+      if (!el || el.tagName !== "INPUT") return;
+
+      if (el.id === "gen-days" || el.id === "gen-notes") {
+        ev.preventDefault();
+        submitGenerateForm();
+        return;
+      }
+      if (el.id === "sug-max-min" || el.id === "sug-hint") {
+        ev.preventDefault();
+        submitSuggestForm();
+        return;
+      }
+      if (el.classList.contains("plan-swap-input")) {
+        ev.preventDefault();
+        const row = el.closest(".quick-input-row");
+        if (row?.querySelector(".confirm-swap-btn")?.disabled) return;
+        const id = el.getAttribute("data-id");
+        const instr = (el.value || "").trim();
+        if (id) callbacks.onSwapPlanMeal?.(id, instr);
+      }
+    },
+    { signal }
+  );
 }
