@@ -60,10 +60,13 @@ CATEGORY_TO_AISLE: dict[str, str] = {
     "oats": "pantry",
     "legumes": "pantry",
     "bread": "pantry",
+    "bakery": "pantry",
     "oil": "pantry",
     "nuts": "pantry",
     "snack": "beverages_snacks",
     "beverage": "beverages_snacks",
+    "pizza": "other",
+    "prepared_meal": "other",
     "other": "other",
 }
 

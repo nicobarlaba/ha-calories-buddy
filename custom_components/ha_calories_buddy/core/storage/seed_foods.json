@@ -14,6 +14,7 @@
     "carbs_g": 77.7,
     "fat_g": 0.5,
     "fiber_g": 1.4,
+    "sugars_g": 0.1,
     "yield_factor": 2.5,
     "portions": [],
     "name_it": "Riso Basmati (Crudo)"
@@ -35,6 +36,7 @@
     "carbs_g": 79.0,
     "fat_g": 0.6,
     "fiber_g": 1.3,
+    "sugars_g": 0.2,
     "yield_factor": 2.5,
     "portions": [],
     "name_it": "Riso Bianco / Carnaroli (Crudo)"
@@ -54,6 +56,7 @@
     "carbs_g": 73.0,
     "fat_g": 2.2,
     "fiber_g": 3.5,
+    "sugars_g": 0.7,
     "yield_factor": 2.5,
     "portions": [],
     "name_it": "Riso Integrale (Crudo)"
@@ -74,6 +77,7 @@
     "carbs_g": 31.1,
     "fat_g": 0.2,
     "fiber_g": 0.6,
+    "sugars_g": 0.1,
     "yield_factor": 2.5,
     "portions": [],
     "name_it": "Riso Basmati (Cotto)"
@@ -97,6 +101,7 @@
     "carbs_g": 72.0,
     "fat_g": 1.5,
     "fiber_g": 3.0,
+    "sugars_g": 3.2,
     "yield_factor": 2.2,
     "portions": [],
     "name_it": "Pasta di Semola (Cruda)"
@@ -117,6 +122,7 @@
     "carbs_g": 66.0,
     "fat_g": 2.0,
     "fiber_g": 7.5,
+    "sugars_g": 3.0,
     "yield_factor": 2.2,
     "portions": [],
     "name_it": "Pasta Integrale (Cruda)"
@@ -141,6 +147,7 @@
     "carbs_g": 32.7,
     "fat_g": 0.7,
     "fiber_g": 1.4,
+    "sugars_g": 1.5,
     "yield_factor": 2.2,
     "portions": [],
     "name_it": "Pasta di Semola (Cotta)"
@@ -162,6 +169,7 @@
     "carbs_g": 58.7,
     "fat_g": 7.0,
     "fiber_g": 10.1,
+    "sugars_g": 1.1,
     "yield_factor": 2.8,
     "portions": [
       {
@@ -185,6 +193,7 @@
     "carbs_g": 64.2,
     "fat_g": 6.1,
     "fiber_g": 7.0,
+    "sugars_g": 2.5,
     "yield_factor": 2.6,
     "portions": [],
     "name_it": "Quinoa (Cruda)"
@@ -204,6 +213,7 @@
     "carbs_g": 67.1,
     "fat_g": 2.4,
     "fiber_g": 6.5,
+    "sugars_g": 2.0,
     "yield_factor": 2.5,
     "portions": [],
     "name_it": "Farro (Crudo)"
@@ -227,6 +237,7 @@
     "carbs_g": 0.0,
     "fat_g": 98.2,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -256,6 +267,7 @@
     "carbs_g": 0.1,
     "fat_g": 81.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.1,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -287,6 +299,7 @@
     "carbs_g": 16.0,
     "fat_g": 0.4,
     "fiber_g": 7.9,
+    "sugars_g": 1.8,
     "yield_factor": 2.4,
     "portions": [
       {
@@ -315,6 +328,7 @@
     "carbs_g": 48.0,
     "fat_g": 1.1,
     "fiber_g": 11.0,
+    "sugars_g": 2.0,
     "yield_factor": 2.4,
     "portions": [],
     "name_it": "Lenticchie (Secche / Crude)"
@@ -336,6 +350,7 @@
     "carbs_g": 20.0,
     "fat_g": 2.3,
     "fiber_g": 6.5,
+    "sugars_g": 2.5,
     "yield_factor": 2.3,
     "portions": [
       {
@@ -364,6 +379,7 @@
     "carbs_g": 50.0,
     "fat_g": 6.0,
     "fiber_g": 12.2,
+    "sugars_g": 4.0,
     "yield_factor": 2.3,
     "portions": [],
     "name_it": "Ceci (Secchi / Crudi)"
@@ -385,6 +401,7 @@
     "carbs_g": 17.5,
     "fat_g": 0.5,
     "fiber_g": 6.3,
+    "sugars_g": 0.8,
     "yield_factor": 2.4,
     "portions": [
       {
@@ -410,6 +427,7 @@
     "carbs_g": 11.4,
     "fat_g": 0.4,
     "fiber_g": 5.1,
+    "sugars_g": 5.7,
     "yield_factor": 0.95,
     "portions": [],
     "name_it": "Piselli (Freschi / Surgelati)"
@@ -430,6 +448,7 @@
     "carbs_g": 0.0,
     "fat_g": 1.9,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.75,
     "portions": [
       {
@@ -458,6 +477,7 @@
     "carbs_g": 0.0,
     "fat_g": 2.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.75,
     "portions": [],
     "name_it": "Petto di Pollo (Cotto / Piastra)"
@@ -478,6 +498,7 @@
     "carbs_g": 0.0,
     "fat_g": 1.2,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.75,
     "portions": [],
     "name_it": "Petto di Tacchino (Crudo)"
@@ -497,6 +518,7 @@
     "carbs_g": 1.0,
     "fat_g": 1.3,
     "fiber_g": 0.0,
+    "sugars_g": 0.6,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -523,6 +545,7 @@
     "carbs_g": 0.0,
     "fat_g": 5.4,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.72,
     "portions": [],
     "name_it": "Manzo Magro / Macinato (Crudo)"
@@ -541,6 +564,7 @@
     "carbs_g": 0.5,
     "fat_g": 2.3,
     "fiber_g": 0.0,
+    "sugars_g": 0.3,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -565,6 +589,7 @@
     "carbs_g": 0.0,
     "fat_g": 9.2,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -590,6 +615,7 @@
     "carbs_g": 0.0,
     "fat_g": 4.2,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.75,
     "portions": [],
     "name_it": "Lonza / Filetto di Maiale (Crudo)"
@@ -611,6 +637,7 @@
     "carbs_g": 0.0,
     "fat_g": 11.3,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.8,
     "portions": [
       {
@@ -634,6 +661,7 @@
     "carbs_g": 0.5,
     "fat_g": 9.1,
     "fiber_g": 0.0,
+    "sugars_g": 0.4,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -660,6 +688,7 @@
     "carbs_g": 0.0,
     "fat_g": 0.9,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.8,
     "portions": [],
     "name_it": "Merluzzo / Nasello (Crudo)"
@@ -680,6 +709,7 @@
     "carbs_g": 0.0,
     "fat_g": 1.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -706,6 +736,7 @@
     "carbs_g": 0.0,
     "fat_g": 10.2,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -734,6 +765,7 @@
     "carbs_g": 0.7,
     "fat_g": 9.9,
     "fiber_g": 0.0,
+    "sugars_g": 0.4,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -761,6 +793,7 @@
     "carbs_g": 0.7,
     "fat_g": 0.2,
     "fiber_g": 0.0,
+    "sugars_g": 0.7,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -787,6 +820,7 @@
     "carbs_g": 4.9,
     "fat_g": 1.5,
     "fiber_g": 0.0,
+    "sugars_g": 4.9,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -810,6 +844,7 @@
     "carbs_g": 4.8,
     "fat_g": 3.5,
     "fiber_g": 0.0,
+    "sugars_g": 4.8,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -836,6 +871,7 @@
     "carbs_g": 3.6,
     "fat_g": 0.2,
     "fiber_g": 0.0,
+    "sugars_g": 3.6,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -860,6 +896,7 @@
     "carbs_g": 3.6,
     "fat_g": 5.0,
     "fiber_g": 0.0,
+    "sugars_g": 3.6,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -885,6 +922,7 @@
     "carbs_g": 0.0,
     "fat_g": 28.9,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -908,6 +946,7 @@
     "carbs_g": 1.0,
     "fat_g": 19.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.7,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -932,6 +971,7 @@
     "carbs_g": 3.5,
     "fat_g": 10.9,
     "fiber_g": 0.0,
+    "sugars_g": 3.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -959,6 +999,7 @@
     "carbs_g": 3.4,
     "fat_g": 4.3,
     "fiber_g": 0.0,
+    "sugars_g": 2.7,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -985,6 +1026,7 @@
     "carbs_g": 54.0,
     "fat_g": 1.1,
     "fiber_g": 2.7,
+    "sugars_g": 2.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1009,6 +1051,7 @@
     "carbs_g": 45.0,
     "fat_g": 2.0,
     "fiber_g": 6.5,
+    "sugars_g": 3.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1033,6 +1076,7 @@
     "carbs_g": 74.0,
     "fat_g": 6.5,
     "fiber_g": 4.0,
+    "sugars_g": 7.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1058,6 +1102,7 @@
     "carbs_g": 16.0,
     "fat_g": 0.1,
     "fiber_g": 2.2,
+    "sugars_g": 0.8,
     "yield_factor": 0.95,
     "portions": [
       {
@@ -1083,6 +1128,7 @@
     "carbs_g": 17.5,
     "fat_g": 0.1,
     "fiber_g": 3.0,
+    "sugars_g": 4.2,
     "yield_factor": 0.92,
     "portions": [],
     "name_it": "Patate Dolci / Batate (Crude)"
@@ -1103,6 +1149,7 @@
     "carbs_g": 2.8,
     "fat_g": 0.2,
     "fiber_g": 1.2,
+    "sugars_g": 2.6,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1129,6 +1176,7 @@
     "carbs_g": 4.5,
     "fat_g": 0.2,
     "fiber_g": 1.5,
+    "sugars_g": 3.8,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1160,6 +1208,7 @@
     "carbs_g": 2.1,
     "fat_g": 0.3,
     "fiber_g": 1.0,
+    "sugars_g": 1.7,
     "yield_factor": 0.85,
     "portions": [
       {
@@ -1183,6 +1232,7 @@
     "carbs_g": 4.0,
     "fat_g": 0.4,
     "fiber_g": 2.6,
+    "sugars_g": 1.7,
     "yield_factor": 0.9,
     "portions": [],
     "name_it": "Broccoli"
@@ -1201,6 +1251,7 @@
     "carbs_g": 1.4,
     "fat_g": 0.4,
     "fiber_g": 2.2,
+    "sugars_g": 0.4,
     "yield_factor": 0.75,
     "portions": [],
     "name_it": "Spinaci"
@@ -1222,6 +1273,7 @@
     "carbs_g": 1.8,
     "fat_g": 0.2,
     "fiber_g": 1.5,
+    "sugars_g": 1.0,
     "yield_factor": 1.0,
     "portions": [],
     "name_it": "Insalata Mista / Lattuga"
@@ -1242,6 +1294,7 @@
     "carbs_g": 7.6,
     "fat_g": 0.2,
     "fiber_g": 2.8,
+    "sugars_g": 4.7,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1267,6 +1320,7 @@
     "carbs_g": 4.6,
     "fat_g": 0.3,
     "fiber_g": 1.8,
+    "sugars_g": 3.5,
     "yield_factor": 0.85,
     "portions": [
       {
@@ -1292,6 +1346,7 @@
     "carbs_g": 11.4,
     "fat_g": 0.2,
     "fiber_g": 2.4,
+    "sugars_g": 10.4,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1315,6 +1370,7 @@
     "carbs_g": 20.2,
     "fat_g": 0.3,
     "fiber_g": 2.6,
+    "sugars_g": 12.2,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1341,6 +1397,7 @@
     "carbs_g": 9.4,
     "fat_g": 0.1,
     "fiber_g": 2.4,
+    "sugars_g": 8.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1367,6 +1424,7 @@
     "carbs_g": 10.5,
     "fat_g": 0.3,
     "fiber_g": 2.7,
+    "sugars_g": 8.5,
     "yield_factor": 1.0,
     "portions": [],
     "name_it": "Mirtilli / Frutti di Bosco"
@@ -1384,6 +1442,7 @@
     "carbs_g": 1.8,
     "fat_g": 14.7,
     "fiber_g": 6.7,
+    "sugars_g": 0.7,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1407,6 +1466,7 @@
     "carbs_g": 9.5,
     "fat_g": 49.9,
     "fiber_g": 12.5,
+    "sugars_g": 4.4,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1430,6 +1490,7 @@
     "carbs_g": 7.0,
     "fat_g": 65.2,
     "fiber_g": 6.7,
+    "sugars_g": 2.6,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1454,6 +1515,7 @@
     "carbs_g": 12.0,
     "fat_g": 48.0,
     "fiber_g": 6.0,
+    "sugars_g": 4.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1482,6 +1544,7 @@
     "carbs_g": 1.5,
     "fat_g": 7.2,
     "fiber_g": 1.0,
+    "sugars_g": 0.5,
     "yield_factor": 1.0,
     "portions": [],
     "name_it": "Tofu al Naturale"
@@ -1502,6 +1565,7 @@
     "carbs_g": 6.0,
     "fat_g": 5.0,
     "fiber_g": 0.0,
+    "sugars_g": 4.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1527,6 +1591,7 @@
     "carbs_g": 20.0,
     "fat_g": 49.0,
     "fiber_g": 11.0,
+    "sugars_g": 14.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1550,6 +1615,7 @@
     "carbs_g": 75.5,
     "fat_g": 0.0,
     "fiber_g": 0.2,
+    "sugars_g": 75.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1580,6 +1646,7 @@
     "carbs_g": 0.0,
     "fat_g": 0.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1604,6 +1671,7 @@
     "carbs_g": 100.0,
     "fat_g": 0.0,
     "fiber_g": 0.0,
+    "sugars_g": 100.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1636,6 +1704,7 @@
     "carbs_g": 0.0,
     "fat_g": 2.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.8,
     "portions": [
       {
@@ -1662,6 +1731,7 @@
     "carbs_g": 0.0,
     "fat_g": 1.2,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.78,
     "portions": [],
     "name_it": "Gamberi / Mazzancolle (Crudi)"
@@ -1681,6 +1751,7 @@
     "carbs_g": 0.0,
     "fat_g": 4.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.8,
     "portions": [
       {
@@ -1704,6 +1775,7 @@
     "carbs_g": 1.2,
     "fat_g": 9.0,
     "fiber_g": 0.0,
+    "sugars_g": 1.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1728,6 +1800,7 @@
     "carbs_g": 4.1,
     "fat_g": 21.3,
     "fiber_g": 0.0,
+    "sugars_g": 4.1,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1755,6 +1828,7 @@
     "carbs_g": 0.0,
     "fat_g": 25.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1783,6 +1857,7 @@
     "carbs_g": 72.0,
     "fat_g": 1.0,
     "fiber_g": 3.5,
+    "sugars_g": 2.0,
     "yield_factor": 2.5,
     "portions": [],
     "name_it": "Couscous (Crudo)"
@@ -1803,6 +1878,7 @@
     "carbs_g": 64.0,
     "fat_g": 1.4,
     "fiber_g": 9.2,
+    "sugars_g": 0.8,
     "yield_factor": 2.5,
     "portions": [],
     "name_it": "Orzo Perlato (Crudo)"
@@ -1821,6 +1897,7 @@
     "carbs_g": 61.5,
     "fat_g": 3.4,
     "fiber_g": 10.0,
+    "sugars_g": 1.0,
     "yield_factor": 2.6,
     "portions": [],
     "name_it": "Grano Saraceno (Crudo)"
@@ -1843,6 +1920,7 @@
     "carbs_g": 16.8,
     "fat_g": 0.1,
     "fiber_g": 2.3,
+    "sugars_g": 0.9,
     "yield_factor": 0.95,
     "portions": [],
     "name_it": "Patate Lesse / Al Forno"
@@ -1863,6 +1941,7 @@
     "carbs_g": 2.9,
     "fat_g": 0.2,
     "fiber_g": 3.0,
+    "sugars_g": 2.5,
     "yield_factor": 0.8,
     "portions": [
       {
@@ -1887,6 +1966,7 @@
     "carbs_g": 4.3,
     "fat_g": 0.2,
     "fiber_g": 2.7,
+    "sugars_g": 2.4,
     "yield_factor": 0.9,
     "portions": [],
     "name_it": "Fagiolini (Crudi)"
@@ -1907,6 +1987,7 @@
     "carbs_g": 2.3,
     "fat_g": 0.3,
     "fiber_g": 1.0,
+    "sugars_g": 1.7,
     "yield_factor": 0.7,
     "portions": [],
     "name_it": "Funghi Champignon (Crudi)"
@@ -1927,6 +2008,7 @@
     "carbs_g": 2.1,
     "fat_g": 0.7,
     "fiber_g": 1.6,
+    "sugars_g": 1.5,
     "yield_factor": 1.0,
     "portions": [],
     "name_it": "Rucola"
@@ -1946,6 +2028,7 @@
     "carbs_g": 4.2,
     "fat_g": 0.2,
     "fiber_g": 3.1,
+    "sugars_g": 3.9,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1970,6 +2053,7 @@
     "carbs_g": 3.1,
     "fat_g": 0.1,
     "fiber_g": 0.5,
+    "sugars_g": 1.7,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -1995,6 +2079,7 @@
     "carbs_g": 12.1,
     "fat_g": 0.1,
     "fiber_g": 3.1,
+    "sugars_g": 9.8,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2017,6 +2102,7 @@
     "carbs_g": 11.7,
     "fat_g": 0.5,
     "fiber_g": 3.0,
+    "sugars_g": 9.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2040,6 +2126,7 @@
     "carbs_g": 7.0,
     "fat_g": 60.8,
     "fiber_g": 9.7,
+    "sugars_g": 4.3,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2068,6 +2155,7 @@
     "carbs_g": 5.5,
     "fat_g": 46.0,
     "fiber_g": 2.0,
+    "sugars_g": 2.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2094,6 +2182,7 @@
     "carbs_g": 0.0,
     "fat_g": 100.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2122,6 +2211,7 @@
     "carbs_g": 0.0,
     "fat_g": 100.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2151,6 +2241,7 @@
     "carbs_g": 0.0,
     "fat_g": 100.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2178,6 +2269,7 @@
     "carbs_g": 0.0,
     "fat_g": 100.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2207,6 +2299,7 @@
     "carbs_g": 0.0,
     "fat_g": 99.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2236,6 +2329,7 @@
     "carbs_g": 0.7,
     "fat_g": 80.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2264,6 +2358,7 @@
     "carbs_g": 1.5,
     "fat_g": 75.0,
     "fiber_g": 0.0,
+    "sugars_g": 1.2,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2293,6 +2388,7 @@
     "carbs_g": 8.0,
     "fat_g": 28.0,
     "fiber_g": 0.0,
+    "sugars_g": 3.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2318,6 +2414,7 @@
     "carbs_g": 5.5,
     "fat_g": 0.1,
     "fiber_g": 0.8,
+    "sugars_g": 1.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2345,6 +2442,7 @@
     "carbs_g": 17.0,
     "fat_g": 0.0,
     "fiber_g": 0.0,
+    "sugars_g": 15.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2377,6 +2475,7 @@
     "carbs_g": 0.9,
     "fat_g": 0.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.4,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2402,6 +2501,7 @@
     "carbs_g": 14.0,
     "fat_g": 0.5,
     "fiber_g": 4.1,
+    "sugars_g": 12.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2428,6 +2528,7 @@
     "carbs_g": 3.5,
     "fat_g": 0.2,
     "fiber_g": 1.0,
+    "sugars_g": 3.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2455,6 +2556,7 @@
     "carbs_g": 1.0,
     "fat_g": 15.0,
     "fiber_g": 3.3,
+    "sugars_g": 0.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2485,6 +2587,7 @@
     "carbs_g": 0.8,
     "fat_g": 25.0,
     "fiber_g": 3.0,
+    "sugars_g": 0.4,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2513,6 +2616,7 @@
     "carbs_g": 2.0,
     "fat_g": 0.9,
     "fiber_g": 3.2,
+    "sugars_g": 0.4,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2537,6 +2641,7 @@
     "carbs_g": 5.0,
     "fat_g": 4.0,
     "fiber_g": 3.3,
+    "sugars_g": 2.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2565,6 +2670,7 @@
     "carbs_g": 25.0,
     "fat_g": 0.2,
     "fiber_g": 0.3,
+    "sugars_g": 21.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2590,6 +2696,7 @@
     "carbs_g": 1.2,
     "fat_g": 0.3,
     "fiber_g": 0.1,
+    "sugars_g": 0.6,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2619,6 +2726,7 @@
     "carbs_g": 76.0,
     "fat_g": 0.7,
     "fiber_g": 2.2,
+    "sugars_g": 1.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2648,6 +2756,7 @@
     "carbs_g": 74.0,
     "fat_g": 1.0,
     "fiber_g": 2.5,
+    "sugars_g": 1.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2676,6 +2785,7 @@
     "carbs_g": 62.0,
     "fat_g": 2.0,
     "fiber_g": 9.6,
+    "sugars_g": 1.8,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2705,6 +2815,7 @@
     "carbs_g": 70.0,
     "fat_g": 1.2,
     "fiber_g": 2.5,
+    "sugars_g": 1.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2732,6 +2843,7 @@
     "carbs_g": 72.0,
     "fat_g": 1.0,
     "fiber_g": 3.6,
+    "sugars_g": 2.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2759,6 +2871,7 @@
     "carbs_g": 77.0,
     "fat_g": 1.8,
     "fiber_g": 3.5,
+    "sugars_g": 1.0,
     "yield_factor": 3.0,
     "portions": [
       {
@@ -2783,6 +2896,7 @@
     "carbs_g": 48.0,
     "fat_g": 6.0,
     "fiber_g": 11.0,
+    "sugars_g": 4.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2806,6 +2920,7 @@
     "carbs_g": 80.0,
     "fat_g": 1.0,
     "fiber_g": 2.4,
+    "sugars_g": 0.2,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2831,6 +2946,7 @@
     "carbs_g": 10.0,
     "fat_g": 52.0,
     "fiber_g": 11.0,
+    "sugars_g": 4.4,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2859,6 +2975,7 @@
     "carbs_g": 16.0,
     "fat_g": 62.0,
     "fiber_g": 14.0,
+    "sugars_g": 7.4,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2883,6 +3000,7 @@
     "carbs_g": 60.0,
     "fat_g": 7.0,
     "fiber_g": 9.0,
+    "sugars_g": 1.1,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2909,6 +3027,7 @@
     "carbs_g": 88.0,
     "fat_g": 0.1,
     "fiber_g": 0.9,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2937,6 +3056,7 @@
     "carbs_g": 84.0,
     "fat_g": 0.1,
     "fiber_g": 1.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2962,6 +3082,7 @@
     "carbs_g": 97.5,
     "fat_g": 0.0,
     "fiber_g": 0.0,
+    "sugars_g": 97.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -2991,6 +3112,7 @@
     "carbs_g": 99.5,
     "fat_g": 0.0,
     "fiber_g": 0.0,
+    "sugars_g": 97.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3017,6 +3139,7 @@
     "carbs_g": 0.0,
     "fat_g": 0.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3042,6 +3165,7 @@
     "carbs_g": 45.0,
     "fat_g": 0.0,
     "fiber_g": 0.2,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3074,6 +3198,7 @@
     "carbs_g": 12.0,
     "fat_g": 2.0,
     "fiber_g": 7.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3100,6 +3225,7 @@
     "carbs_g": 20.0,
     "fat_g": 5.0,
     "fiber_g": 22.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3127,6 +3253,7 @@
     "carbs_g": 12.0,
     "fat_g": 21.0,
     "fiber_g": 32.0,
+    "sugars_g": 1.8,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3155,6 +3282,7 @@
     "carbs_g": 32.0,
     "fat_g": 42.0,
     "fiber_g": 10.0,
+    "sugars_g": 28.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3182,6 +3310,7 @@
     "carbs_g": 56.0,
     "fat_g": 30.0,
     "fiber_g": 2.5,
+    "sugars_g": 52.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3210,6 +3339,7 @@
     "carbs_g": 67.0,
     "fat_g": 0.0,
     "fiber_g": 0.0,
+    "sugars_g": 60.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3241,6 +3371,7 @@
     "carbs_g": 58.0,
     "fat_g": 0.1,
     "fiber_g": 1.0,
+    "sugars_g": 55.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3272,6 +3403,7 @@
     "carbs_g": 57.5,
     "fat_g": 30.9,
     "fiber_g": 3.5,
+    "sugars_g": 56.3,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3302,6 +3434,7 @@
     "carbs_g": 9.0,
     "fat_g": 55.0,
     "fiber_g": 10.0,
+    "sugars_g": 4.4,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3333,6 +3466,7 @@
     "carbs_g": 32.0,
     "fat_g": 0.1,
     "fiber_g": 1.5,
+    "sugars_g": 28.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3360,6 +3494,7 @@
     "carbs_g": 12.6,
     "fat_g": 0.1,
     "fiber_g": 0.0,
+    "sugars_g": 12.6,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3388,6 +3523,7 @@
     "carbs_g": 5.0,
     "fat_g": 0.2,
     "fiber_g": 0.0,
+    "sugars_g": 5.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3415,6 +3551,7 @@
     "carbs_g": 4.9,
     "fat_g": 1.6,
     "fiber_g": 0.0,
+    "sugars_g": 4.9,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3442,6 +3579,7 @@
     "carbs_g": 0.8,
     "fat_g": 1.8,
     "fiber_g": 0.5,
+    "sugars_g": 0.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3468,6 +3606,7 @@
     "carbs_g": 7.5,
     "fat_g": 1.5,
     "fiber_g": 0.8,
+    "sugars_g": 4.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3496,6 +3635,7 @@
     "carbs_g": 0.5,
     "fat_g": 1.1,
     "fiber_g": 0.4,
+    "sugars_g": 0.2,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3523,6 +3663,7 @@
     "carbs_g": 4.5,
     "fat_g": 3.8,
     "fiber_g": 0.0,
+    "sugars_g": 4.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3548,6 +3689,7 @@
     "carbs_g": 5.2,
     "fat_g": 0.2,
     "fiber_g": 0.0,
+    "sugars_g": 5.2,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3572,6 +3714,7 @@
     "carbs_g": 3.8,
     "fat_g": 2.0,
     "fiber_g": 0.0,
+    "sugars_g": 3.8,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3596,6 +3739,7 @@
     "carbs_g": 4.2,
     "fat_g": 1.5,
     "fiber_g": 0.0,
+    "sugars_g": 4.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3624,6 +3768,7 @@
     "carbs_g": 3.0,
     "fat_g": 12.5,
     "fiber_g": 0.0,
+    "sugars_g": 3.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3652,6 +3797,7 @@
     "carbs_g": 0.5,
     "fat_g": 24.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3675,6 +3821,7 @@
     "carbs_g": 2.5,
     "fat_g": 25.0,
     "fiber_g": 0.0,
+    "sugars_g": 2.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3701,6 +3848,7 @@
     "carbs_g": 3.5,
     "fat_g": 22.0,
     "fiber_g": 0.0,
+    "sugars_g": 3.2,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3730,6 +3878,7 @@
     "carbs_g": 4.0,
     "fat_g": 11.0,
     "fiber_g": 0.0,
+    "sugars_g": 3.8,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3757,6 +3906,7 @@
     "carbs_g": 1.5,
     "fat_g": 25.0,
     "fiber_g": 0.0,
+    "sugars_g": 1.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3784,6 +3934,7 @@
     "carbs_g": 0.5,
     "fat_g": 29.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.3,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3807,6 +3958,7 @@
     "carbs_g": 0.8,
     "fat_g": 28.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3831,6 +3983,7 @@
     "carbs_g": 1.0,
     "fat_g": 27.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3855,6 +4008,7 @@
     "carbs_g": 0.5,
     "fat_g": 32.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.3,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3882,6 +4036,7 @@
     "carbs_g": 3.0,
     "fat_g": 35.0,
     "fiber_g": 0.0,
+    "sugars_g": 3.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3907,6 +4062,7 @@
     "carbs_g": 3.5,
     "fat_g": 21.0,
     "fiber_g": 0.0,
+    "sugars_g": 3.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3934,6 +4090,7 @@
     "carbs_g": 3.0,
     "fat_g": 41.0,
     "fiber_g": 0.0,
+    "sugars_g": 2.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -3960,6 +4117,7 @@
     "carbs_g": 0.0,
     "fat_g": 6.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.75,
     "portions": [
       {
@@ -3986,6 +4144,7 @@
     "carbs_g": 0.0,
     "fat_g": 8.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.75,
     "portions": [
       {
@@ -4012,6 +4171,7 @@
     "carbs_g": 0.0,
     "fat_g": 1.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.75,
     "portions": [
       {
@@ -4039,6 +4199,7 @@
     "carbs_g": 0.0,
     "fat_g": 6.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.75,
     "portions": [
       {
@@ -4066,6 +4227,7 @@
     "carbs_g": 0.0,
     "fat_g": 2.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.75,
     "portions": [
       {
@@ -4094,6 +4256,7 @@
     "carbs_g": 0.0,
     "fat_g": 5.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.75,
     "portions": [
       {
@@ -4121,6 +4284,7 @@
     "carbs_g": 0.0,
     "fat_g": 16.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.75,
     "portions": [
       {
@@ -4147,6 +4311,7 @@
     "carbs_g": 0.0,
     "fat_g": 5.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.75,
     "portions": [
       {
@@ -4173,6 +4338,7 @@
     "carbs_g": 1.0,
     "fat_g": 26.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.5,
     "yield_factor": 0.75,
     "portions": [
       {
@@ -4198,6 +4364,7 @@
     "carbs_g": 1.0,
     "fat_g": 6.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.6,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -4221,6 +4388,7 @@
     "carbs_g": 0.5,
     "fat_g": 19.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.3,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -4244,6 +4412,7 @@
     "carbs_g": 1.5,
     "fat_g": 27.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.8,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -4270,6 +4439,7 @@
     "carbs_g": 1.0,
     "fat_g": 31.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -4296,6 +4466,7 @@
     "carbs_g": 1.0,
     "fat_g": 38.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -4319,6 +4490,7 @@
     "carbs_g": 0.0,
     "fat_g": 68.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -4345,6 +4517,7 @@
     "carbs_g": 1.5,
     "fat_g": 1.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.8,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -4370,6 +4543,7 @@
     "carbs_g": 0.0,
     "fat_g": 15.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.8,
     "portions": [
       {
@@ -4396,6 +4570,7 @@
     "carbs_g": 0.0,
     "fat_g": 0.8,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.78,
     "portions": [
       {
@@ -4422,6 +4597,7 @@
     "carbs_g": 0.0,
     "fat_g": 4.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.78,
     "portions": [
       {
@@ -4448,6 +4624,7 @@
     "carbs_g": 0.0,
     "fat_g": 2.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.8,
     "portions": [
       {
@@ -4474,6 +4651,7 @@
     "carbs_g": 0.0,
     "fat_g": 13.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.8,
     "portions": [
       {
@@ -4500,6 +4678,7 @@
     "carbs_g": 0.0,
     "fat_g": 9.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -4527,6 +4706,7 @@
     "carbs_g": 0.0,
     "fat_g": 10.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -4555,6 +4735,7 @@
     "carbs_g": 2.5,
     "fat_g": 1.4,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.7,
     "portions": [
       {
@@ -4580,6 +4761,7 @@
     "carbs_g": 2.2,
     "fat_g": 1.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.65,
     "portions": [
       {
@@ -4606,6 +4788,7 @@
     "carbs_g": 3.0,
     "fat_g": 1.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.65,
     "portions": [
       {
@@ -4632,6 +4815,7 @@
     "carbs_g": 0.5,
     "fat_g": 1.1,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.75,
     "portions": [
       {
@@ -4658,6 +4842,7 @@
     "carbs_g": 5.5,
     "fat_g": 3.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -4683,6 +4868,7 @@
     "carbs_g": 3.6,
     "fat_g": 26.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.6,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -4709,6 +4895,7 @@
     "carbs_g": 28.0,
     "fat_g": 1.1,
     "fiber_g": 3.6,
+    "sugars_g": 1.3,
     "yield_factor": 2.2,
     "portions": [
       {
@@ -4736,6 +4923,7 @@
     "carbs_g": 58.0,
     "fat_g": 3.8,
     "fiber_g": 2.5,
+    "sugars_g": 2.5,
     "yield_factor": 1.9,
     "portions": [
       {
@@ -4763,6 +4951,7 @@
     "carbs_g": 50.0,
     "fat_g": 2.5,
     "fiber_g": 9.0,
+    "sugars_g": 2.5,
     "yield_factor": 2.1,
     "portions": [
       {
@@ -4789,6 +4978,7 @@
     "carbs_g": 31.5,
     "fat_g": 0.2,
     "fiber_g": 0.5,
+    "sugars_g": 0.1,
     "yield_factor": 2.5,
     "portions": [
       {
@@ -4814,6 +5004,7 @@
     "carbs_g": 27.5,
     "fat_g": 1.0,
     "fiber_g": 1.6,
+    "sugars_g": 0.3,
     "yield_factor": 2.5,
     "portions": [
       {
@@ -4840,6 +5031,7 @@
     "carbs_g": 72.0,
     "fat_g": 2.5,
     "fiber_g": 4.5,
+    "sugars_g": 0.8,
     "yield_factor": 2.5,
     "portions": [
       {
@@ -4865,6 +5057,7 @@
     "carbs_g": 31.0,
     "fat_g": 0.4,
     "fiber_g": 1.8,
+    "sugars_g": 0.8,
     "yield_factor": 2.2,
     "portions": [
       {
@@ -4891,6 +5084,7 @@
     "carbs_g": 26.0,
     "fat_g": 1.0,
     "fiber_g": 3.5,
+    "sugars_g": 0.8,
     "yield_factor": 2.4,
     "portions": [
       {
@@ -4916,6 +5110,7 @@
     "carbs_g": 21.5,
     "fat_g": 2.0,
     "fiber_g": 2.8,
+    "sugars_g": 0.9,
     "yield_factor": 2.6,
     "portions": [
       {
@@ -4940,6 +5135,7 @@
     "carbs_g": 63.0,
     "fat_g": 1.3,
     "fiber_g": 12.5,
+    "sugars_g": 0.4,
     "yield_factor": 2.3,
     "portions": [
       {
@@ -4965,6 +5161,7 @@
     "carbs_g": 33.0,
     "fat_g": 0.5,
     "fiber_g": 2.0,
+    "sugars_g": 1.0,
     "yield_factor": 1.05,
     "portions": [
       {
@@ -4990,6 +5187,7 @@
     "carbs_g": 42.0,
     "fat_g": 1.5,
     "fiber_g": 6.5,
+    "sugars_g": 3.2,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5018,6 +5216,7 @@
     "carbs_g": 48.0,
     "fat_g": 4.0,
     "fiber_g": 3.0,
+    "sugars_g": 5.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5043,11 +5242,17 @@
     "carbs_g": 50.0,
     "fat_g": 8.5,
     "fiber_g": 2.5,
+    "sugars_g": 2.5,
     "yield_factor": 1.0,
     "portions": [
       {
         "unit_name": "piece",
         "grams": 110.0
+      },
+      {
+        "unit_name": "serving",
+        "grams": 110.0,
+        "description": "1 flatbread (110g)"
       }
     ],
     "name_it": "Piadina Romagnola"
@@ -5068,6 +5273,7 @@
     "carbs_g": 80.0,
     "fat_g": 2.0,
     "fiber_g": 2.5,
+    "sugars_g": 0.8,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5093,6 +5299,7 @@
     "carbs_g": 81.0,
     "fat_g": 1.8,
     "fiber_g": 3.5,
+    "sugars_g": 0.8,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5117,6 +5324,7 @@
     "carbs_g": 68.0,
     "fat_g": 12.0,
     "fiber_g": 3.0,
+    "sugars_g": 2.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5143,6 +5351,7 @@
     "carbs_g": 62.0,
     "fat_g": 19.0,
     "fiber_g": 3.0,
+    "sugars_g": 1.8,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5172,6 +5381,7 @@
     "carbs_g": 63.0,
     "fat_g": 2.2,
     "fiber_g": 8.5,
+    "sugars_g": 2.2,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5196,6 +5406,7 @@
     "carbs_g": 74.0,
     "fat_g": 2.0,
     "fiber_g": 3.5,
+    "sugars_g": 4.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5222,6 +5433,7 @@
     "carbs_g": 48.0,
     "fat_g": 1.5,
     "fiber_g": 16.0,
+    "sugars_g": 2.2,
     "yield_factor": 2.4,
     "portions": [
       {
@@ -5249,6 +5461,7 @@
     "carbs_g": 16.0,
     "fat_g": 0.5,
     "fiber_g": 6.5,
+    "sugars_g": 0.6,
     "yield_factor": 2.4,
     "portions": [
       {
@@ -5275,6 +5488,7 @@
     "carbs_g": 11.0,
     "fat_g": 0.4,
     "fiber_g": 5.2,
+    "sugars_g": 5.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5301,6 +5515,7 @@
     "carbs_g": 6.0,
     "fat_g": 0.5,
     "fiber_g": 5.0,
+    "sugars_g": 1.8,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5326,6 +5541,7 @@
     "carbs_g": 6.0,
     "fat_g": 5.0,
     "fiber_g": 5.0,
+    "sugars_g": 2.2,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5348,6 +5564,7 @@
     "carbs_g": 6.0,
     "fat_g": 10.5,
     "fiber_g": 5.0,
+    "sugars_g": 0.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5376,6 +5593,7 @@
     "carbs_g": 16.5,
     "fat_g": 1.2,
     "fiber_g": 2.4,
+    "sugars_g": 4.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5402,6 +5620,7 @@
     "carbs_g": 22.0,
     "fat_g": 0.2,
     "fiber_g": 3.2,
+    "sugars_g": 6.5,
     "yield_factor": 0.9,
     "portions": [
       {
@@ -5428,6 +5647,7 @@
     "carbs_g": 4.0,
     "fat_g": 0.3,
     "fiber_g": 3.5,
+    "sugars_g": 3.2,
     "yield_factor": 0.75,
     "portions": [
       {
@@ -5454,6 +5674,7 @@
     "carbs_g": 2.8,
     "fat_g": 0.2,
     "fiber_g": 1.4,
+    "sugars_g": 2.2,
     "yield_factor": 0.8,
     "portions": [
       {
@@ -5480,6 +5701,7 @@
     "carbs_g": 4.0,
     "fat_g": 0.4,
     "fiber_g": 3.1,
+    "sugars_g": 1.4,
     "yield_factor": 0.92,
     "portions": [
       {
@@ -5506,6 +5728,7 @@
     "carbs_g": 2.5,
     "fat_g": 0.4,
     "fiber_g": 2.6,
+    "sugars_g": 0.5,
     "yield_factor": 0.75,
     "portions": [
       {
@@ -5531,6 +5754,7 @@
     "carbs_g": 3.0,
     "fat_g": 0.3,
     "fiber_g": 2.4,
+    "sugars_g": 1.9,
     "yield_factor": 0.9,
     "portions": [
       {
@@ -5558,6 +5782,7 @@
     "carbs_g": 3.5,
     "fat_g": 0.2,
     "fiber_g": 2.5,
+    "sugars_g": 2.8,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5583,6 +5808,7 @@
     "carbs_g": 2.5,
     "fat_g": 0.2,
     "fiber_g": 2.1,
+    "sugars_g": 1.9,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5609,6 +5835,7 @@
     "carbs_g": 4.0,
     "fat_g": 0.2,
     "fiber_g": 5.5,
+    "sugars_g": 1.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5635,6 +5862,7 @@
     "carbs_g": 7.5,
     "fat_g": 0.1,
     "fiber_g": 1.7,
+    "sugars_g": 4.2,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5660,6 +5888,7 @@
     "carbs_g": 30.0,
     "fat_g": 0.5,
     "fiber_g": 2.1,
+    "sugars_g": 1.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5684,6 +5913,7 @@
     "carbs_g": 1.8,
     "fat_g": 0.2,
     "fiber_g": 1.6,
+    "sugars_g": 1.3,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5710,6 +5940,7 @@
     "carbs_g": 11.0,
     "fat_g": 0.3,
     "fiber_g": 1.8,
+    "sugars_g": 3.9,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5737,6 +5968,7 @@
     "carbs_g": 4.5,
     "fat_g": 0.1,
     "fiber_g": 1.1,
+    "sugars_g": 2.8,
     "yield_factor": 0.82,
     "portions": [
       {
@@ -5762,6 +5994,7 @@
     "carbs_g": 2.5,
     "fat_g": 0.2,
     "fiber_g": 1.5,
+    "sugars_g": 0.6,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5788,6 +6021,7 @@
     "carbs_g": 8.0,
     "fat_g": 0.2,
     "fiber_g": 2.5,
+    "sugars_g": 7.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5816,6 +6050,7 @@
     "carbs_g": 11.5,
     "fat_g": 0.2,
     "fiber_g": 1.8,
+    "sugars_g": 10.6,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5845,6 +6080,7 @@
     "carbs_g": 8.5,
     "fat_g": 0.2,
     "fiber_g": 1.6,
+    "sugars_g": 8.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5870,6 +6106,7 @@
     "carbs_g": 9.0,
     "fat_g": 0.2,
     "fiber_g": 2.0,
+    "sugars_g": 8.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5894,6 +6131,7 @@
     "carbs_g": 12.5,
     "fat_g": 0.2,
     "fiber_g": 1.6,
+    "sugars_g": 11.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5919,6 +6157,7 @@
     "carbs_g": 6.0,
     "fat_g": 0.3,
     "fiber_g": 2.0,
+    "sugars_g": 4.9,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5946,6 +6185,7 @@
     "carbs_g": 16.0,
     "fat_g": 0.2,
     "fiber_g": 1.0,
+    "sugars_g": 15.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5971,6 +6211,7 @@
     "carbs_g": 7.0,
     "fat_g": 0.1,
     "fiber_g": 0.4,
+    "sugars_g": 6.2,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -5998,6 +6239,7 @@
     "carbs_g": 7.5,
     "fat_g": 0.2,
     "fiber_g": 0.8,
+    "sugars_g": 7.2,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6023,6 +6265,7 @@
     "carbs_g": 11.5,
     "fat_g": 0.1,
     "fiber_g": 1.4,
+    "sugars_g": 9.9,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6051,6 +6294,7 @@
     "carbs_g": 5.5,
     "fat_g": 0.2,
     "fiber_g": 0.5,
+    "sugars_g": 2.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6082,6 +6326,7 @@
     "carbs_g": 74.0,
     "fat_g": 0.5,
     "fiber_g": 4.0,
+    "sugars_g": 65.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6108,6 +6353,7 @@
     "carbs_g": 68.0,
     "fat_g": 0.4,
     "fiber_g": 7.0,
+    "sugars_g": 63.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6134,6 +6380,7 @@
     "carbs_g": 17.0,
     "fat_g": 46.0,
     "fiber_g": 10.0,
+    "sugars_g": 7.7,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6157,6 +6404,7 @@
     "carbs_g": 27.0,
     "fat_g": 44.0,
     "fiber_g": 3.3,
+    "sugars_g": 5.9,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6180,6 +6428,7 @@
     "carbs_g": 9.0,
     "fat_g": 68.0,
     "fiber_g": 3.7,
+    "sugars_g": 3.6,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6204,6 +6453,7 @@
     "carbs_g": 8.0,
     "fat_g": 31.0,
     "fiber_g": 34.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6232,6 +6482,7 @@
     "carbs_g": 3.0,
     "fat_g": 42.0,
     "fiber_g": 27.0,
+    "sugars_g": 1.6,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6256,6 +6507,7 @@
     "carbs_g": 5.0,
     "fat_g": 49.0,
     "fiber_g": 6.0,
+    "sugars_g": 1.4,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6283,6 +6535,7 @@
     "carbs_g": 11.0,
     "fat_g": 51.0,
     "fiber_g": 8.6,
+    "sugars_g": 2.6,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6311,6 +6564,7 @@
     "carbs_g": 74.0,
     "fat_g": 14.0,
     "fiber_g": 2.5,
+    "sugars_g": 22.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6346,6 +6600,7 @@
     "carbs_g": 0.2,
     "fat_g": 0.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6372,6 +6627,7 @@
     "carbs_g": 9.8,
     "fat_g": 0.2,
     "fiber_g": 0.2,
+    "sugars_g": 8.4,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6397,6 +6653,7 @@
     "carbs_g": 68.0,
     "fat_g": 9.5,
     "fiber_g": 3.0,
+    "sugars_g": 2.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6428,6 +6685,7 @@
     "carbs_g": 62.0,
     "fat_g": 1.5,
     "fiber_g": 15.0,
+    "sugars_g": 2.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6454,6 +6712,7 @@
     "carbs_g": 18.0,
     "fat_g": 0.5,
     "fiber_g": 1.0,
+    "sugars_g": 0.3,
     "yield_factor": 3.0,
     "portions": [
       {
@@ -6480,6 +6739,7 @@
     "carbs_g": 30.0,
     "fat_g": 2.0,
     "fiber_g": 1.3,
+    "sugars_g": 1.3,
     "yield_factor": 1.9,
     "portions": [
       {
@@ -6503,6 +6763,7 @@
     "carbs_g": 65.0,
     "fat_g": 3.0,
     "fiber_g": 6.0,
+    "sugars_g": 1.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6526,6 +6787,7 @@
     "carbs_g": 72.0,
     "fat_g": 3.5,
     "fiber_g": 11.0,
+    "sugars_g": 22.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6552,6 +6814,7 @@
     "carbs_g": 76.0,
     "fat_g": 3.0,
     "fiber_g": 8.0,
+    "sugars_g": 72.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6579,6 +6842,7 @@
     "carbs_g": 58.0,
     "fat_g": 32.0,
     "fiber_g": 0.2,
+    "sugars_g": 57.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6609,6 +6873,7 @@
     "carbs_g": 48.0,
     "fat_g": 30.0,
     "fiber_g": 7.0,
+    "sugars_g": 44.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6635,6 +6900,7 @@
     "carbs_g": 3.0,
     "fat_g": 21.0,
     "fiber_g": 0.0,
+    "sugars_g": 2.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6665,6 +6931,7 @@
     "carbs_g": 4.0,
     "fat_g": 0.2,
     "fiber_g": 0.0,
+    "sugars_g": 4.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6690,6 +6957,7 @@
     "carbs_g": 4.0,
     "fat_g": 0.3,
     "fiber_g": 0.0,
+    "sugars_g": 4.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6714,6 +6982,7 @@
     "carbs_g": 1.5,
     "fat_g": 28.0,
     "fiber_g": 0.0,
+    "sugars_g": 1.2,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6739,6 +7008,7 @@
     "carbs_g": 0.5,
     "fat_g": 29.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.3,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6765,6 +7035,7 @@
     "carbs_g": 0.0,
     "fat_g": 4.5,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.75,
     "portions": [
       {
@@ -6791,6 +7062,7 @@
     "carbs_g": 0.0,
     "fat_g": 9.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.75,
     "portions": [
       {
@@ -6817,6 +7089,7 @@
     "carbs_g": 0.8,
     "fat_g": 1.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.72,
     "portions": [
       {
@@ -6843,6 +7116,7 @@
     "carbs_g": 0.0,
     "fat_g": 4.0,
     "fiber_g": 0.0,
+    "sugars_g": 0.0,
     "yield_factor": 0.8,
     "portions": [
       {
@@ -6871,6 +7145,7 @@
     "carbs_g": 4.5,
     "fat_g": 8.0,
     "fiber_g": 1.0,
+    "sugars_g": 3.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6901,6 +7176,7 @@
     "carbs_g": 10.5,
     "fat_g": 0.2,
     "fiber_g": 1.4,
+    "sugars_g": 9.9,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6927,6 +7203,7 @@
     "carbs_g": 16.0,
     "fat_g": 0.3,
     "fiber_g": 2.9,
+    "sugars_g": 15.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6950,6 +7227,7 @@
     "carbs_g": 54.0,
     "fat_g": 1.0,
     "fiber_g": 9.8,
+    "sugars_g": 48.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -6977,6 +7255,7 @@
     "carbs_g": 16.0,
     "fat_g": 0.2,
     "fiber_g": 3.0,
+    "sugars_g": 12.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -7001,6 +7280,7 @@
     "carbs_g": 13.5,
     "fat_g": 0.4,
     "fiber_g": 1.6,
+    "sugars_g": 13.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -7026,6 +7306,7 @@
     "carbs_g": 11.0,
     "fat_g": 50.0,
     "fiber_g": 12.0,
+    "sugars_g": 0.3,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -7052,6 +7333,7 @@
     "carbs_g": 12.0,
     "fat_g": 54.0,
     "fiber_g": 9.0,
+    "sugars_g": 0.5,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -7076,6 +7358,7 @@
     "carbs_g": 14.0,
     "fat_g": 10.0,
     "fiber_g": 6.0,
+    "sugars_g": 1.0,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -7106,6 +7389,7 @@
     "carbs_g": 2.0,
     "fat_g": 0.0,
     "fiber_g": 0.1,
+    "sugars_g": 0.2,
     "yield_factor": 1.0,
     "portions": [
       {
@@ -7132,14 +7416,1386 @@
     "carbs_g": 2.6,
     "fat_g": 0.0,
     "fiber_g": 0.0,
+    "sugars_g": 1.0,
+    "alcohol_g": 10.2,
     "yield_factor": 1.0,
     "portions": [
       {
         "unit_name": "cup",
         "grams": 125.0,
         "description": "1 wine glass (125ml)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 125.0,
+        "description": "1 wine glass (125ml)"
       }
     ],
     "name_it": "Vino Bianco Secco (Cucina / Calice)"
+  },
+  {
+    "food_id": "seed_pizza_margherita",
+    "name": "Pizza Margherita",
+    "aliases": [
+      "pizza margherita",
+      "pizza",
+      "margherita",
+      "margherita pizza"
+    ],
+    "category": "pizza",
+    "preparation_state": "ready_to_eat",
+    "kcal": 254,
+    "protein_g": 10.5,
+    "carbs_g": 33.0,
+    "fat_g": 8.5,
+    "fiber_g": 2.0,
+    "sugars_g": 3.0,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "piece",
+        "grams": 330.0,
+        "description": "1 whole pizza (330g)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 330.0,
+        "description": "1 whole pizza (330g)"
+      },
+      {
+        "unit_name": "slice",
+        "grams": 85.0,
+        "description": "1 slice (85g)"
+      }
+    ],
+    "name_it": "Pizza Margherita"
+  },
+  {
+    "food_id": "seed_pizza_diavola",
+    "name": "Pizza Diavola (Spicy Salami)",
+    "aliases": [
+      "pizza diavola",
+      "pizza salame piccante",
+      "pepperoni pizza",
+      "diavola",
+      "spicy salami pizza"
+    ],
+    "category": "pizza",
+    "preparation_state": "ready_to_eat",
+    "kcal": 280,
+    "protein_g": 12.0,
+    "carbs_g": 31.0,
+    "fat_g": 11.5,
+    "fiber_g": 2.0,
+    "sugars_g": 2.8,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "piece",
+        "grams": 350.0,
+        "description": "1 whole pizza (350g)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 350.0,
+        "description": "1 whole pizza (350g)"
+      },
+      {
+        "unit_name": "slice",
+        "grams": 90.0,
+        "description": "1 slice (90g)"
+      }
+    ],
+    "name_it": "Pizza Diavola / Salame Piccante"
+  },
+  {
+    "food_id": "seed_pizza_marinara",
+    "name": "Pizza Marinara",
+    "aliases": [
+      "pizza marinara",
+      "pizza rossa",
+      "marinara pizza",
+      "marinara"
+    ],
+    "category": "pizza",
+    "preparation_state": "ready_to_eat",
+    "kcal": 222,
+    "protein_g": 7.0,
+    "carbs_g": 38.0,
+    "fat_g": 4.2,
+    "fiber_g": 2.2,
+    "sugars_g": 3.5,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "piece",
+        "grams": 300.0,
+        "description": "1 whole pizza (300g)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 300.0,
+        "description": "1 whole pizza (300g)"
+      },
+      {
+        "unit_name": "slice",
+        "grams": 75.0,
+        "description": "1 slice (75g)"
+      }
+    ],
+    "name_it": "Pizza Marinara"
+  },
+  {
+    "food_id": "seed_pizza_prosciutto_funghi",
+    "name": "Pizza Prosciutto e Funghi",
+    "aliases": [
+      "pizza prosciutto e funghi",
+      "pizza prosciutto funghi",
+      "ham and mushroom pizza",
+      "ham mushroom pizza"
+    ],
+    "category": "pizza",
+    "preparation_state": "ready_to_eat",
+    "kcal": 253,
+    "protein_g": 12.0,
+    "carbs_g": 31.0,
+    "fat_g": 8.5,
+    "fiber_g": 2.2,
+    "sugars_g": 2.8,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "piece",
+        "grams": 350.0,
+        "description": "1 whole pizza (350g)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 350.0,
+        "description": "1 whole pizza (350g)"
+      },
+      {
+        "unit_name": "slice",
+        "grams": 88.0,
+        "description": "1 slice (88g)"
+      }
+    ],
+    "name_it": "Pizza Prosciutto e Funghi"
+  },
+  {
+    "food_id": "seed_focaccia",
+    "name": "Plain Olive Oil Focaccia",
+    "aliases": [
+      "focaccia",
+      "focaccia bianca",
+      "focaccia genovese",
+      "focaccia all'olio",
+      "schiacciata",
+      "plain focaccia"
+    ],
+    "category": "bakery",
+    "preparation_state": "ready_to_eat",
+    "kcal": 292,
+    "protein_g": 7.5,
+    "carbs_g": 45.0,
+    "fat_g": 8.5,
+    "fiber_g": 2.5,
+    "sugars_g": 2.5,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "piece",
+        "grams": 100.0,
+        "description": "1 bakery piece (100g)"
+      },
+      {
+        "unit_name": "slice",
+        "grams": 80.0,
+        "description": "1 slice (80g)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 100.0,
+        "description": "1 serving (100g)"
+      }
+    ],
+    "name_it": "Focaccia Genovese / Bianca"
+  },
+  {
+    "food_id": "seed_cornetto_plain",
+    "name": "Plain Croissant / Cornetto",
+    "aliases": [
+      "cornetto",
+      "cornetto vuoto",
+      "croissant",
+      "brioche",
+      "brioche vuota",
+      "plain croissant"
+    ],
+    "category": "bakery",
+    "preparation_state": "ready_to_eat",
+    "kcal": 407,
+    "protein_g": 8.0,
+    "carbs_g": 46.0,
+    "fat_g": 21.0,
+    "fiber_g": 1.5,
+    "sugars_g": 11.0,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "piece",
+        "grams": 60.0,
+        "description": "1 plain croissant (60g)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 60.0,
+        "description": "1 plain croissant (60g)"
+      }
+    ],
+    "name_it": "Cornetto Vuoto / Brioche"
+  },
+  {
+    "food_id": "seed_cornetto_cream",
+    "name": "Cream / Chocolate Filled Croissant",
+    "aliases": [
+      "cornetto alla crema",
+      "cornetto al cioccolato",
+      "cornetto crema",
+      "cornetto farcito",
+      "brioche alla crema",
+      "filled croissant",
+      "chocolate croissant"
+    ],
+    "category": "bakery",
+    "preparation_state": "ready_to_eat",
+    "kcal": 382,
+    "protein_g": 6.5,
+    "carbs_g": 47.0,
+    "fat_g": 18.5,
+    "fiber_g": 1.2,
+    "sugars_g": 20.0,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "piece",
+        "grams": 80.0,
+        "description": "1 filled croissant (80g)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 80.0,
+        "description": "1 filled croissant (80g)"
+      }
+    ],
+    "name_it": "Cornetto alla Crema / Cioccolato"
+  },
+  {
+    "food_id": "seed_hamburger_bun",
+    "name": "Hamburger Bun / Burger Roll",
+    "aliases": [
+      "pane per hamburger",
+      "hamburger bun",
+      "burger bun",
+      "panino per burger",
+      "bun"
+    ],
+    "category": "bakery",
+    "preparation_state": "ready_to_eat",
+    "kcal": 276,
+    "protein_g": 8.8,
+    "carbs_g": 49.0,
+    "fat_g": 4.5,
+    "fiber_g": 2.4,
+    "sugars_g": 6.0,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "piece",
+        "grams": 70.0,
+        "description": "1 burger bun (70g)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 70.0,
+        "description": "1 burger bun (70g)"
+      }
+    ],
+    "name_it": "Pane per Hamburger (Bun)"
+  },
+  {
+    "food_id": "seed_tiramisu",
+    "name": "Tiramisu",
+    "aliases": [
+      "tiramisu",
+      "tiramisù",
+      "tiramisu classico"
+    ],
+    "category": "bakery",
+    "preparation_state": "ready_to_eat",
+    "kcal": 288,
+    "protein_g": 5.5,
+    "carbs_g": 28.0,
+    "fat_g": 17.0,
+    "fiber_g": 0.5,
+    "sugars_g": 18.0,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "serving",
+        "grams": 120.0,
+        "description": "1 dessert portion (120g)"
+      },
+      {
+        "unit_name": "piece",
+        "grams": 120.0,
+        "description": "1 piece (120g)"
+      },
+      {
+        "unit_name": "slice",
+        "grams": 120.0,
+        "description": "1 slice (120g)"
+      }
+    ],
+    "name_it": "Tiramisù"
+  },
+  {
+    "food_id": "seed_gelato_fior_di_latte",
+    "name": "Artisan Milk Gelato (Fior di Latte)",
+    "aliases": [
+      "gelato",
+      "gelato artigianale",
+      "gelato fior di latte",
+      "gelato alla crema",
+      "ice cream",
+      "vanilla ice cream"
+    ],
+    "category": "bakery",
+    "preparation_state": "ready_to_eat",
+    "kcal": 212,
+    "protein_g": 4.0,
+    "carbs_g": 25.0,
+    "fat_g": 10.5,
+    "fiber_g": 0.5,
+    "sugars_g": 22.0,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "serving",
+        "grams": 100.0,
+        "description": "1 small cone / cup (100g)"
+      },
+      {
+        "unit_name": "cup",
+        "grams": 150.0,
+        "description": "1 medium gelato cup (150g)"
+      },
+      {
+        "unit_name": "piece",
+        "grams": 100.0,
+        "description": "1 cone (100g)"
+      }
+    ],
+    "name_it": "Gelato Artigianale (Fior di Latte)"
+  },
+  {
+    "food_id": "seed_lasagne_bolognese",
+    "name": "Lasagne alla Bolognese",
+    "aliases": [
+      "lasagne",
+      "lasagna",
+      "lasagne alla bolognese",
+      "lasagne al forno",
+      "lasagne al ragu",
+      "beef lasagna"
+    ],
+    "category": "prepared_meal",
+    "preparation_state": "ready_to_eat",
+    "kcal": 162,
+    "protein_g": 8.5,
+    "carbs_g": 14.5,
+    "fat_g": 7.5,
+    "fiber_g": 1.2,
+    "sugars_g": 2.8,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "serving",
+        "grams": 300.0,
+        "description": "1 restaurant portion (300g)"
+      },
+      {
+        "unit_name": "piece",
+        "grams": 300.0,
+        "description": "1 portion tray (300g)"
+      }
+    ],
+    "name_it": "Lasagne alla Bolognese"
+  },
+  {
+    "food_id": "seed_hamburger_sandwich",
+    "name": "Beef Hamburger Sandwich",
+    "aliases": [
+      "hamburger",
+      "panino hamburger",
+      "burger",
+      "beef burger",
+      "classic burger"
+    ],
+    "category": "prepared_meal",
+    "preparation_state": "ready_to_eat",
+    "kcal": 242,
+    "protein_g": 13.0,
+    "carbs_g": 24.0,
+    "fat_g": 10.2,
+    "fiber_g": 1.5,
+    "sugars_g": 4.5,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "piece",
+        "grams": 210.0,
+        "description": "1 hamburger sandwich (210g)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 210.0,
+        "description": "1 hamburger sandwich (210g)"
+      }
+    ],
+    "name_it": "Panino Hamburger"
+  },
+  {
+    "food_id": "seed_cheeseburger",
+    "name": "Cheeseburger",
+    "aliases": [
+      "cheeseburger",
+      "cheese burger",
+      "panino cheeseburger"
+    ],
+    "category": "prepared_meal",
+    "preparation_state": "ready_to_eat",
+    "kcal": 264,
+    "protein_g": 14.0,
+    "carbs_g": 22.5,
+    "fat_g": 12.8,
+    "fiber_g": 1.5,
+    "sugars_g": 4.8,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "piece",
+        "grams": 230.0,
+        "description": "1 cheeseburger (230g)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 230.0,
+        "description": "1 cheeseburger (230g)"
+      }
+    ],
+    "name_it": "Cheeseburger"
+  },
+  {
+    "food_id": "seed_panino_prosciutto",
+    "name": "Ham Sandwich (Panino al Prosciutto)",
+    "aliases": [
+      "panino al prosciutto",
+      "panino prosciutto",
+      "panino prosciutto crudo",
+      "panino prosciutto cotto",
+      "ham sandwich",
+      "panino"
+    ],
+    "category": "prepared_meal",
+    "preparation_state": "ready_to_eat",
+    "kcal": 238,
+    "protein_g": 13.5,
+    "carbs_g": 31.0,
+    "fat_g": 6.2,
+    "fiber_g": 2.0,
+    "sugars_g": 2.0,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "piece",
+        "grams": 150.0,
+        "description": "1 sandwich (150g)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 150.0,
+        "description": "1 sandwich (150g)"
+      }
+    ],
+    "name_it": "Panino al Prosciutto"
+  },
+  {
+    "food_id": "seed_piadina_farcita",
+    "name": "Stuffed Piadina (Ham & Cheese)",
+    "aliases": [
+      "piadina farcita",
+      "piadina prosciutto e formaggio",
+      "piadina crudo e mozzarella",
+      "piadina crudo e squacquerone",
+      "stuffed piadina"
+    ],
+    "category": "prepared_meal",
+    "preparation_state": "ready_to_eat",
+    "kcal": 265,
+    "protein_g": 12.5,
+    "carbs_g": 27.0,
+    "fat_g": 11.6,
+    "fiber_g": 1.5,
+    "sugars_g": 2.0,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "piece",
+        "grams": 220.0,
+        "description": "1 stuffed piadina (220g)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 220.0,
+        "description": "1 stuffed piadina (220g)"
+      }
+    ],
+    "name_it": "Piadina Farcita (Crudo e Formaggio)"
+  },
+  {
+    "food_id": "seed_tramezzino",
+    "name": "Italian Triangle Sandwich (Tramezzino)",
+    "aliases": [
+      "tramezzino",
+      "tramezzini",
+      "tramezzino farcito",
+      "triangle sandwich",
+      "club sandwich"
+    ],
+    "category": "prepared_meal",
+    "preparation_state": "ready_to_eat",
+    "kcal": 263,
+    "protein_g": 8.5,
+    "carbs_g": 27.0,
+    "fat_g": 13.2,
+    "fiber_g": 1.5,
+    "sugars_g": 3.5,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "piece",
+        "grams": 120.0,
+        "description": "1 tramezzino (120g)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 120.0,
+        "description": "1 tramezzino (120g)"
+      }
+    ],
+    "name_it": "Tramezzino Farcito"
+  },
+  {
+    "food_id": "seed_arancino",
+    "name": "Sicilian Arancino (Stuffed Rice Ball)",
+    "aliases": [
+      "arancino",
+      "arancina",
+      "arancini",
+      "arancino al ragu",
+      "suppli",
+      "rice ball"
+    ],
+    "category": "prepared_meal",
+    "preparation_state": "ready_to_eat",
+    "kcal": 212,
+    "protein_g": 7.0,
+    "carbs_g": 27.0,
+    "fat_g": 8.2,
+    "fiber_g": 1.2,
+    "sugars_g": 2.0,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "piece",
+        "grams": 180.0,
+        "description": "1 arancino (180g)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 180.0,
+        "description": "1 arancino (180g)"
+      }
+    ],
+    "name_it": "Arancino / Arancina Siciliana"
+  },
+  {
+    "food_id": "seed_poke_bowl_salmon",
+    "name": "Salmon Poke Bowl",
+    "aliases": [
+      "poke",
+      "poke bowl",
+      "poke salmone",
+      "poke bowl al salmone",
+      "salmon poke"
+    ],
+    "category": "prepared_meal",
+    "preparation_state": "ready_to_eat",
+    "kcal": 158,
+    "protein_g": 9.5,
+    "carbs_g": 18.0,
+    "fat_g": 5.0,
+    "fiber_g": 2.0,
+    "sugars_g": 2.5,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "serving",
+        "grams": 380.0,
+        "description": "1 regular poke bowl (380g)"
+      },
+      {
+        "unit_name": "piece",
+        "grams": 380.0,
+        "description": "1 regular poke bowl (380g)"
+      }
+    ],
+    "name_it": "Poke Bowl al Salmone"
+  },
+  {
+    "food_id": "seed_beer_lager",
+    "name": "Lager Beer (Blonde / Chiara, ~4.8% ABV)",
+    "aliases": [
+      "birra",
+      "birra chiara",
+      "birra bionda",
+      "birra lager",
+      "beer",
+      "lager",
+      "lager beer",
+      "pilsner",
+      "birra media",
+      "birra piccola"
+    ],
+    "category": "beverage",
+    "preparation_state": "ready_to_eat",
+    "kcal": 42,
+    "protein_g": 0.5,
+    "carbs_g": 3.4,
+    "fat_g": 0.0,
+    "fiber_g": 0.0,
+    "sugars_g": 0.2,
+    "alcohol_g": 3.8,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "can",
+        "grams": 330.0,
+        "description": "1 standard can (330ml)"
+      },
+      {
+        "unit_name": "bottle",
+        "grams": 330.0,
+        "description": "1 small bottle (330ml)"
+      },
+      {
+        "unit_name": "cup",
+        "grams": 330.0,
+        "description": "1 glass (330ml)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 400.0,
+        "description": "1 medium draft beer (400ml)"
+      },
+      {
+        "unit_name": "pint",
+        "grams": 500.0,
+        "description": "1 pint (500ml)"
+      }
+    ],
+    "name_it": "Birra Chiara / Lager"
+  },
+  {
+    "food_id": "seed_beer_ipa",
+    "name": "IPA Craft Beer (~6.2% ABV)",
+    "aliases": [
+      "birra ipa",
+      "ipa",
+      "ipa beer",
+      "birra artigianale ipa",
+      "india pale ale",
+      "craft beer"
+    ],
+    "category": "beverage",
+    "preparation_state": "ready_to_eat",
+    "kcal": 55,
+    "protein_g": 0.5,
+    "carbs_g": 4.5,
+    "fat_g": 0.0,
+    "fiber_g": 0.0,
+    "sugars_g": 0.5,
+    "alcohol_g": 4.9,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "can",
+        "grams": 330.0,
+        "description": "1 can (330ml)"
+      },
+      {
+        "unit_name": "bottle",
+        "grams": 330.0,
+        "description": "1 bottle (330ml)"
+      },
+      {
+        "unit_name": "cup",
+        "grams": 330.0,
+        "description": "1 glass (330ml)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 400.0,
+        "description": "1 medium draft (400ml)"
+      },
+      {
+        "unit_name": "pint",
+        "grams": 500.0,
+        "description": "1 pint (500ml)"
+      }
+    ],
+    "name_it": "Birra IPA / Artigianale"
+  },
+  {
+    "food_id": "seed_beer_red_strong",
+    "name": "Red / Double Malt Beer (~5.8% ABV)",
+    "aliases": [
+      "birra rossa",
+      "birra doppio malto",
+      "red beer",
+      "amber ale",
+      "strong beer",
+      "birra ambrata"
+    ],
+    "category": "beverage",
+    "preparation_state": "ready_to_eat",
+    "kcal": 53,
+    "protein_g": 0.5,
+    "carbs_g": 4.6,
+    "fat_g": 0.0,
+    "fiber_g": 0.0,
+    "sugars_g": 0.8,
+    "alcohol_g": 4.6,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "can",
+        "grams": 330.0,
+        "description": "1 can (330ml)"
+      },
+      {
+        "unit_name": "bottle",
+        "grams": 330.0,
+        "description": "1 bottle (330ml)"
+      },
+      {
+        "unit_name": "cup",
+        "grams": 330.0,
+        "description": "1 glass (330ml)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 400.0,
+        "description": "1 medium draft (400ml)"
+      },
+      {
+        "unit_name": "pint",
+        "grams": 500.0,
+        "description": "1 pint (500ml)"
+      }
+    ],
+    "name_it": "Birra Rossa / Doppio Malto"
+  },
+  {
+    "food_id": "seed_beer_non_alcoholic",
+    "name": "Non-Alcoholic Beer (0.0%)",
+    "aliases": [
+      "birra analcolica",
+      "birra zero",
+      "birra 0",
+      "non alcoholic beer",
+      "alcohol free beer",
+      "zero beer"
+    ],
+    "category": "beverage",
+    "preparation_state": "ready_to_eat",
+    "kcal": 23,
+    "protein_g": 0.3,
+    "carbs_g": 5.4,
+    "fat_g": 0.0,
+    "fiber_g": 0.0,
+    "sugars_g": 2.5,
+    "alcohol_g": 0.0,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "can",
+        "grams": 330.0,
+        "description": "1 can (330ml)"
+      },
+      {
+        "unit_name": "bottle",
+        "grams": 330.0,
+        "description": "1 bottle (330ml)"
+      },
+      {
+        "unit_name": "cup",
+        "grams": 330.0,
+        "description": "1 glass (330ml)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 330.0,
+        "description": "1 serving (330ml)"
+      }
+    ],
+    "name_it": "Birra Analcolica 0.0%"
+  },
+  {
+    "food_id": "seed_red_wine",
+    "name": "Dry Red Wine (~13% ABV)",
+    "aliases": [
+      "vino rosso",
+      "red wine",
+      "calice di vino rosso",
+      "vino rosso secco"
+    ],
+    "category": "beverage",
+    "preparation_state": "ready_to_eat",
+    "kcal": 83,
+    "protein_g": 0.1,
+    "carbs_g": 2.5,
+    "fat_g": 0.0,
+    "fiber_g": 0.0,
+    "sugars_g": 0.6,
+    "alcohol_g": 10.4,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "cup",
+        "grams": 150.0,
+        "description": "1 wine glass (150ml)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 150.0,
+        "description": "1 wine glass (150ml)"
+      },
+      {
+        "unit_name": "bottle",
+        "grams": 750.0,
+        "description": "1 wine bottle (750ml)"
+      }
+    ],
+    "name_it": "Vino Rosso Secco"
+  },
+  {
+    "food_id": "seed_prosecco",
+    "name": "Prosecco / Sparkling Dry Wine (~11% ABV)",
+    "aliases": [
+      "prosecco",
+      "spumante",
+      "spumante brut",
+      "sparkling wine",
+      "champagne",
+      "franciacorta"
+    ],
+    "category": "beverage",
+    "preparation_state": "ready_to_eat",
+    "kcal": 73,
+    "protein_g": 0.1,
+    "carbs_g": 2.4,
+    "fat_g": 0.0,
+    "fiber_g": 0.0,
+    "sugars_g": 1.5,
+    "alcohol_g": 9.0,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "cup",
+        "grams": 125.0,
+        "description": "1 flute glass (125ml)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 125.0,
+        "description": "1 flute glass (125ml)"
+      },
+      {
+        "unit_name": "bottle",
+        "grams": 750.0,
+        "description": "1 bottle (750ml)"
+      }
+    ],
+    "name_it": "Prosecco / Spumante Brut"
+  },
+  {
+    "food_id": "seed_spritz",
+    "name": "Aperol Spritz Cocktail (~8.5% ABV)",
+    "aliases": [
+      "spritz",
+      "aperol spritz",
+      "spritz aperol",
+      "campari spritz"
+    ],
+    "category": "beverage",
+    "preparation_state": "ready_to_eat",
+    "kcal": 80,
+    "protein_g": 0.1,
+    "carbs_g": 8.0,
+    "fat_g": 0.0,
+    "fiber_g": 0.0,
+    "sugars_g": 7.5,
+    "alcohol_g": 6.8,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "cup",
+        "grams": 200.0,
+        "description": "1 spritz glass (200ml)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 200.0,
+        "description": "1 spritz glass (200ml)"
+      }
+    ],
+    "name_it": "Aperol Spritz"
+  },
+  {
+    "food_id": "seed_cappuccino",
+    "name": "Cappuccino (Unsweetened)",
+    "aliases": [
+      "cappuccino",
+      "cappuccino amaro",
+      "cappuccino senza zucchero",
+      "caffe latte",
+      "caffelatte"
+    ],
+    "category": "beverage",
+    "preparation_state": "ready_to_eat",
+    "kcal": 38,
+    "protein_g": 2.5,
+    "carbs_g": 3.8,
+    "fat_g": 1.4,
+    "fiber_g": 0.0,
+    "sugars_g": 3.8,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "cup",
+        "grams": 180.0,
+        "description": "1 bar cup (180ml)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 180.0,
+        "description": "1 cappuccino (180ml)"
+      }
+    ],
+    "name_it": "Cappuccino (Senza Zucchero)"
+  },
+  {
+    "food_id": "seed_latte_macchiato",
+    "name": "Latte Macchiato (Unsweetened)",
+    "aliases": [
+      "latte macchiato",
+      "caffe latte macchiato",
+      "coffee latte"
+    ],
+    "category": "beverage",
+    "preparation_state": "ready_to_eat",
+    "kcal": 42,
+    "protein_g": 2.8,
+    "carbs_g": 4.3,
+    "fat_g": 1.5,
+    "fiber_g": 0.0,
+    "sugars_g": 4.3,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "cup",
+        "grams": 220.0,
+        "description": "1 tall glass (220ml)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 220.0,
+        "description": "1 latte macchiato (220ml)"
+      }
+    ],
+    "name_it": "Latte Macchiato"
+  },
+  {
+    "food_id": "seed_cola",
+    "name": "Cola Soda (Regular)",
+    "aliases": [
+      "cola",
+      "coca cola",
+      "coca-cola",
+      "coke",
+      "pepsi",
+      "regular cola"
+    ],
+    "category": "beverage",
+    "preparation_state": "ready_to_eat",
+    "kcal": 42,
+    "protein_g": 0.0,
+    "carbs_g": 10.6,
+    "fat_g": 0.0,
+    "fiber_g": 0.0,
+    "sugars_g": 10.6,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "can",
+        "grams": 330.0,
+        "description": "1 can (330ml)"
+      },
+      {
+        "unit_name": "cup",
+        "grams": 250.0,
+        "description": "1 glass (250ml)"
+      },
+      {
+        "unit_name": "bottle",
+        "grams": 500.0,
+        "description": "1 small bottle (500ml)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 330.0,
+        "description": "1 can (330ml)"
+      }
+    ],
+    "name_it": "Cola / Coca-Cola"
+  },
+  {
+    "food_id": "seed_cola_zero",
+    "name": "Cola Zero / Sugar-Free Cola",
+    "aliases": [
+      "cola zero",
+      "coca cola zero",
+      "coca-cola zero",
+      "coke zero",
+      "diet cola",
+      "cola senza zucchero",
+      "pepsi max"
+    ],
+    "category": "beverage",
+    "preparation_state": "ready_to_eat",
+    "kcal": 1,
+    "protein_g": 0.0,
+    "carbs_g": 0.0,
+    "fat_g": 0.0,
+    "fiber_g": 0.0,
+    "sugars_g": 0.0,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "can",
+        "grams": 330.0,
+        "description": "1 can (330ml)"
+      },
+      {
+        "unit_name": "cup",
+        "grams": 250.0,
+        "description": "1 glass (250ml)"
+      },
+      {
+        "unit_name": "bottle",
+        "grams": 500.0,
+        "description": "1 small bottle (500ml)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 330.0,
+        "description": "1 can (330ml)"
+      }
+    ],
+    "name_it": "Cola Zero / Senza Zucchero"
+  },
+  {
+    "food_id": "seed_iced_tea_peach",
+    "name": "Sweetened Iced Tea (Peach / Lemon)",
+    "aliases": [
+      "te freddo",
+      "tè freddo",
+      "te freddo alla pesca",
+      "te freddo al limone",
+      "iced tea",
+      "peach iced tea",
+      "lemon iced tea",
+      "estathe"
+    ],
+    "category": "beverage",
+    "preparation_state": "ready_to_eat",
+    "kcal": 28,
+    "protein_g": 0.0,
+    "carbs_g": 7.0,
+    "fat_g": 0.0,
+    "fiber_g": 0.0,
+    "sugars_g": 6.8,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "can",
+        "grams": 330.0,
+        "description": "1 can (330ml)"
+      },
+      {
+        "unit_name": "cup",
+        "grams": 250.0,
+        "description": "1 glass (250ml)"
+      },
+      {
+        "unit_name": "pack",
+        "grams": 200.0,
+        "description": "1 brick / cup (200ml)"
+      },
+      {
+        "unit_name": "bottle",
+        "grams": 500.0,
+        "description": "1 bottle (500ml)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 330.0,
+        "description": "1 can (330ml)"
+      }
+    ],
+    "name_it": "Tè Freddo (Pesca / Limone)"
+  },
+  {
+    "food_id": "seed_iced_tea_zero",
+    "name": "Zero-Sugar Iced Tea",
+    "aliases": [
+      "te freddo zero",
+      "tè freddo zero",
+      "te freddo senza zucchero",
+      "iced tea zero",
+      "sugar free iced tea",
+      "estathe zero"
+    ],
+    "category": "beverage",
+    "preparation_state": "ready_to_eat",
+    "kcal": 1,
+    "protein_g": 0.0,
+    "carbs_g": 0.2,
+    "fat_g": 0.0,
+    "fiber_g": 0.0,
+    "sugars_g": 0.0,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "can",
+        "grams": 330.0,
+        "description": "1 can (330ml)"
+      },
+      {
+        "unit_name": "cup",
+        "grams": 250.0,
+        "description": "1 glass (250ml)"
+      },
+      {
+        "unit_name": "pack",
+        "grams": 200.0,
+        "description": "1 brick (200ml)"
+      },
+      {
+        "unit_name": "bottle",
+        "grams": 500.0,
+        "description": "1 bottle (500ml)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 330.0,
+        "description": "1 can (330ml)"
+      }
+    ],
+    "name_it": "Tè Freddo Zero / Senza Zucchero"
+  },
+  {
+    "food_id": "seed_orange_soda",
+    "name": "Orange Soda (Aranciata)",
+    "aliases": [
+      "aranciata",
+      "orange soda",
+      "fanta",
+      "aranciata dolce"
+    ],
+    "category": "beverage",
+    "preparation_state": "ready_to_eat",
+    "kcal": 40,
+    "protein_g": 0.1,
+    "carbs_g": 9.8,
+    "fat_g": 0.0,
+    "fiber_g": 0.0,
+    "sugars_g": 9.6,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "can",
+        "grams": 330.0,
+        "description": "1 can (330ml)"
+      },
+      {
+        "unit_name": "cup",
+        "grams": 250.0,
+        "description": "1 glass (250ml)"
+      },
+      {
+        "unit_name": "bottle",
+        "grams": 500.0,
+        "description": "1 bottle (500ml)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 330.0,
+        "description": "1 can (330ml)"
+      }
+    ],
+    "name_it": "Aranciata"
+  },
+  {
+    "food_id": "seed_tonic_water",
+    "name": "Tonic Water",
+    "aliases": [
+      "acqua tonica",
+      "tonica",
+      "tonic water",
+      "schweppes"
+    ],
+    "category": "beverage",
+    "preparation_state": "ready_to_eat",
+    "kcal": 34,
+    "protein_g": 0.0,
+    "carbs_g": 8.5,
+    "fat_g": 0.0,
+    "fiber_g": 0.0,
+    "sugars_g": 8.5,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "can",
+        "grams": 330.0,
+        "description": "1 can (330ml)"
+      },
+      {
+        "unit_name": "bottle",
+        "grams": 200.0,
+        "description": "1 small glass bottle (200ml)"
+      },
+      {
+        "unit_name": "cup",
+        "grams": 200.0,
+        "description": "1 glass (200ml)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 200.0,
+        "description": "1 glass (200ml)"
+      }
+    ],
+    "name_it": "Acqua Tonica"
+  },
+  {
+    "food_id": "seed_apple_juice",
+    "name": "100% Apple Juice",
+    "aliases": [
+      "succo di mela",
+      "apple juice",
+      "succo mela 100",
+      "succo alla mela"
+    ],
+    "category": "beverage",
+    "preparation_state": "ready_to_eat",
+    "kcal": 46,
+    "protein_g": 0.1,
+    "carbs_g": 11.2,
+    "fat_g": 0.1,
+    "fiber_g": 0.2,
+    "sugars_g": 10.2,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "cup",
+        "grams": 200.0,
+        "description": "1 glass (200ml)"
+      },
+      {
+        "unit_name": "pack",
+        "grams": 200.0,
+        "description": "1 juice brick (200ml)"
+      },
+      {
+        "unit_name": "bottle",
+        "grams": 200.0,
+        "description": "1 small bottle (200ml)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 200.0,
+        "description": "1 glass (200ml)"
+      }
+    ],
+    "name_it": "Succo di Mela 100%"
+  },
+  {
+    "food_id": "seed_peach_pear_juice",
+    "name": "Peach / Pear Fruit Nectar",
+    "aliases": [
+      "succo di pesca",
+      "succo di pera",
+      "succo di frutta",
+      "succo pesca",
+      "succo pera",
+      "peach juice",
+      "pear juice",
+      "fruit juice"
+    ],
+    "category": "beverage",
+    "preparation_state": "ready_to_eat",
+    "kcal": 50,
+    "protein_g": 0.3,
+    "carbs_g": 11.8,
+    "fat_g": 0.1,
+    "fiber_g": 0.6,
+    "sugars_g": 11.0,
+    "yield_factor": 1.0,
+    "portions": [
+      {
+        "unit_name": "cup",
+        "grams": 200.0,
+        "description": "1 glass (200ml)"
+      },
+      {
+        "unit_name": "pack",
+        "grams": 200.0,
+        "description": "1 brick / bottle (200ml)"
+      },
+      {
+        "unit_name": "bottle",
+        "grams": 200.0,
+        "description": "1 small bottle (200ml)"
+      },
+      {
+        "unit_name": "serving",
+        "grams": 200.0,
+        "description": "1 serving (200ml)"
+      }
+    ],
+    "name_it": "Succo di Pesca / Pera"
   }
 ]

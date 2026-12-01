@@ -33,6 +33,7 @@ from custom_components.ha_calories_buddy.core.models import (
     PreparationState,
     ScheduledCalendarWorkout,
     Sex,
+    ShoppingDraft,
     ShoppingDraftItem,
     TargetMode,
     TrainingDayOverride,
@@ -54,11 +55,13 @@ from custom_components.ha_calories_buddy.core.planner.preferences import (
 )
 from custom_components.ha_calories_buddy.core.planner.shopping import (
     ShoppingListService,
+    aisle_for_category,
     convert_planned_to_purchase_grams,
     filter_deduplicated_items,
     format_purchase_quantity_and_unit,
     format_todo_item_summary,
 )
+from custom_components.ha_calories_buddy.core.storage import seeder
 from custom_components.ha_calories_buddy.core.storage.database import Database
 from custom_components.ha_calories_buddy.core.storage.food_repo import FoodRepository
 from custom_components.ha_calories_buddy.core.storage.meal_repo import MealRepository
@@ -701,26 +704,48 @@ def _load_seed_items() -> list[dict[str, Any]]:
 async def test_seed_foods_integrity_usda_search_and_non_destructive_backfill(
     phase3_ctx: dict[str, Any],
 ) -> None:
-    """Verify expanded 280-food seed catalog Atwater integrity, USDA search fallback, and non-destructive backfill."""
+    """Verify expanded ~315-food seed catalog Atwater/sugars integrity, USDA search fallback, and biometric backfill."""
     items = _load_seed_items()
-    assert len(items) >= 280
+    assert len(items) >= 310
     ids = [str(it["food_id"]) for it in items]
     assert len(ids) == len(set(ids))
     assert "seed_sunflower_oil" in ids
     assert "seed_flour_00" in ids
+    assert "seed_pizza_margherita" in ids
+    assert "seed_pizza_diavola" in ids
+    assert "seed_beer_lager" in ids
+    assert "seed_red_wine" in ids
+    assert "seed_cappuccino" in ids
+    assert "seed_cola" in ids
+    assert "seed_cornetto_plain" in ids
+    assert "seed_tiramisu" in ids
 
     for row in items:
-        assert row.get("name") and row.get("name_it")
+        fid = str(row["food_id"])
+        assert row.get("name") and row.get("name_it"), fid
+        cat = str(row.get("category", ""))
+        assert cat and cat == cat.lower() and cat != "alcoholic", (fid, cat)
         p = float(row["protein_g"])
         c = float(row["carbs_g"])
         f = float(row["fat_g"])
         fib = float(row.get("fiber_g") or 0.0)
+        alc = float(row.get("alcohol_g") or 0.0)
         k = float(row["kcal"])
-        assert p >= 0.0 and c >= 0.0 and f >= 0.0 and fib >= 0.0 and k >= 0.0
+        assert row.get("sugars_g") is not None, f"Missing sugars_g on {fid}"
+        sug = float(row["sugars_g"])
+        assert p >= 0.0 and c >= 0.0 and f >= 0.0 and fib >= 0.0 and alc >= 0.0 and k >= 0.0
+        assert 0.0 <= sug <= c, (fid, sug, c)
         assert float(row.get("yield_factor", 1.0)) > 0.0
-        if str(row["food_id"]) != "seed_white_wine_cooking":
-            atw = 4.0 * p + 4.0 * c + 9.0 * f + 2.0 * fib
-            assert abs(k - atw) <= max(18.0, 0.15 * max(atw, k)), (row["food_id"], k, atw)
+        atw = 4.0 * p + 4.0 * c + 9.0 * f + 2.0 * fib + 7.0 * alc
+        assert abs(k - atw) <= max(18.0, 0.15 * max(atw, k)), (fid, k, atw)
+
+        portions = row.get("portions", [])
+        if cat in {"pizza", "prepared_meal", "bakery"}:
+            assert len(portions) >= 1, f"Missing portions on {fid}"
+        for portion in portions:
+            u_name = str(portion["unit_name"])
+            assert u_name and u_name == u_name.lower(), (fid, portion)
+            assert float(portion["grams"]) > 0.0, (fid, portion)
 
     # Non-destructive biometric backfill & chronological EMA recomputation
     profile_repo: ProfileRepository = phase3_ctx["profile_repo"]
@@ -811,3 +836,231 @@ async def test_seed_foods_integrity_usda_search_and_non_destructive_backfill(
     )
     assert total == 1
     assert len(hits) == 1 and hits[0].food_id == "usda_custom_test_1"
+
+
+async def test_seeder_sugars_auto_repair_warm_boot_and_manual_protection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify seeder sugars backfill, warm-boot short-circuit, category lowercasing, and manual-row protection."""
+    db = Database(tmp_path / "seeder_sugars.db")
+    await db.initialize()
+    try:
+        inserted = await seed_database_if_empty(db)
+        assert inserted >= 310
+
+        meta_rows = await db.fetch_all(
+            "SELECT key, value FROM app_meta WHERE key LIKE 'seed_foods_%'"
+        )
+        meta = {str(r["key"]): str(r["value"]) for r in meta_rows}
+        assert meta["seed_foods_null_it_count"] == "0"
+        assert meta["seed_foods_null_sugars_count"] == "0"
+        assert int(meta["seed_foods_count"]) == inserted
+
+        # Verify category normalization helper lowercases mixed-case categories
+        parsed_sample = seeder._parse_seed_foods(
+            json.dumps(
+                [
+                    {
+                        "food_id": "tmp_case",
+                        "name": "Test Bun",
+                        "name_it": "Panino Test",
+                        "category": "  Bakery ",
+                        "kcal": 250,
+                        "protein_g": 8.0,
+                        "carbs_g": 45.0,
+                        "fat_g": 4.0,
+                        "fiber_g": 2.0,
+                        "sugars_g": 5.0,
+                    }
+                ]
+            ).encode("utf-8")
+        )
+        assert parsed_sample[0].category == "bakery"
+        assert parsed_sample[0].sugars_g == pytest.approx(5.0)
+
+        parse_calls = 0
+        real_parse = seeder._parse_seed_foods
+
+        def _counting_parse(raw_bytes: bytes) -> list[seeder._PreparedSeedFood]:
+            nonlocal parse_calls
+            parse_calls += 1
+            return real_parse(raw_bytes)
+
+        monkeypatch.setattr(seeder, "_parse_seed_foods", _counting_parse)
+
+        # Warm boot short-circuits with zero JSON parses
+        assert await seed_database_if_empty(db) == 0
+        assert parse_calls == 0
+
+        # Clearing sugars_per_100g on a seed row breaks the null_sugars guard and auto-repairs
+        await db.execute(
+            "UPDATE global_foods SET sugars_per_100g = NULL WHERE food_id = 'seed_apple'"
+        )
+        # User-edited (source='manual') rows must NEVER be overwritten by seeder backfill
+        await db.execute(
+            "UPDATE global_foods SET source = 'manual', sugars_per_100g = 9.9 WHERE food_id = 'seed_banana'"
+        )
+
+        assert await seed_database_if_empty(db) == 0
+        assert parse_calls == 1
+
+        apple_row = await db.fetch_one(
+            "SELECT sugars_per_100g FROM global_foods WHERE food_id = 'seed_apple'"
+        )
+        assert apple_row is not None and float(apple_row["sugars_per_100g"]) == pytest.approx(10.4)
+
+        banana_row = await db.fetch_one(
+            "SELECT source, sugars_per_100g FROM global_foods WHERE food_id = 'seed_banana'"
+        )
+        assert banana_row is not None
+        assert banana_row["source"] == "manual"
+        assert float(banana_row["sugars_per_100g"]) == pytest.approx(9.9)
+
+        # Subsequent warm boot short-circuits again without reparsing
+        assert await seed_database_if_empty(db) == 0
+        assert parse_calls == 1
+    finally:
+        await db.close()
+
+
+async def test_seed_beverages_meals_lookup_portions_and_aisles(
+    phase3_ctx: dict[str, Any],
+) -> None:
+    """Verify seeded beverages and meals resolve accurately with portions and aisle mappings."""
+    food_repo: FoodRepository = phase3_ctx["food_repo"]
+
+    beer = await food_repo.find_best_match("birra", person_id="p_marco", unit="lattina")
+    assert beer is not None
+    assert beer.food_id == "seed_beer_lager"
+    assert beer.category == "beverage"
+    assert beer.macros_per_100g.sugars_g == pytest.approx(0.2)
+    assert beer.food_portions["can"] == pytest.approx(330.0)
+    assert beer.food_portions["bottle"] == pytest.approx(330.0)
+    assert beer.food_portions["pint"] == pytest.approx(500.0)
+    assert beer.food_portions["serving"] == pytest.approx(400.0)
+
+    pizza = await food_repo.find_best_match("pizza margherita", person_id="p_marco")
+    assert pizza is not None
+    assert pizza.food_id == "seed_pizza_margherita"
+    assert pizza.category == "pizza"
+    assert pizza.macros_per_100g.sugars_g == pytest.approx(3.0)
+    assert pizza.food_portions["piece"] == pytest.approx(330.0)
+    assert pizza.food_portions["slice"] == pytest.approx(85.0)
+    assert pizza.food_portions["serving"] == pytest.approx(330.0)
+
+    diavola = await food_repo.find_best_match("pizza diavola", person_id="p_marco")
+    assert diavola is not None and diavola.food_id == "seed_pizza_diavola"
+    assert diavola.food_portions["piece"] == pytest.approx(350.0)
+    assert diavola.food_portions["slice"] == pytest.approx(90.0)
+
+    red_wine = await food_repo.find_best_match("vino rosso", person_id="p_marco", unit="calice")
+    assert red_wine is not None and red_wine.food_id == "seed_red_wine"
+    assert red_wine.category == "beverage"
+    assert red_wine.food_portions["cup"] == pytest.approx(150.0)
+    assert red_wine.food_portions["serving"] == pytest.approx(150.0)
+
+    # Ensure existing staples did not regress due to new beverages/bakery aliases
+    milk = await food_repo.find_best_match("latte", person_id="p_marco")
+    assert milk is not None and milk.food_id == "seed_milk_semi_skimmed"
+    yeast = await food_repo.find_best_match("lievito di birra", person_id="p_marco")
+    assert yeast is not None and yeast.food_id == "seed_bakers_yeast"
+
+    # Verify new shopping aisle mappings
+    assert aisle_for_category("bakery") == "pantry"
+    assert aisle_for_category("pizza") == "other"
+    assert aisle_for_category("prepared_meal") == "other"
+
+
+async def test_shopping_repo_update_draft_item_compact(
+    phase3_ctx: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify update_draft_item_compact updates a single item and counts without full draft hydration."""
+    shopping_repo: ShoppingRepository = phase3_ctx["shopping_repo"]
+    db: Database = phase3_ctx["db"]
+
+    draft = await shopping_repo.save_draft(
+        ShoppingDraft(
+            draft_id="draft_compact_1",
+            person_id="p_marco",
+            scope_person_ids=["p_marco"],
+            items=[
+                ShoppingDraftItem(
+                    draft_item_id="ci_1",
+                    draft_id="draft_compact_1",
+                    label="Milk",
+                    quantity=500.0,
+                    unit="ml",
+                    category="dairy",
+                    aisle="dairy_eggs",
+                    checked=True,
+                ),
+                ShoppingDraftItem(
+                    draft_item_id="ci_2",
+                    draft_id="draft_compact_1",
+                    label="Pizza Margherita",
+                    quantity=330.0,
+                    unit="g",
+                    category="pizza",
+                    aisle="other",
+                    checked=True,
+                ),
+                ShoppingDraftItem(
+                    draft_item_id="ci_3",
+                    draft_id="draft_compact_1",
+                    label="Focaccia",
+                    quantity=200.0,
+                    unit="g",
+                    category="bakery",
+                    aisle="pantry",
+                    checked=True,
+                ),
+            ],
+        )
+    )
+    orig_row = await db.fetch_one(
+        "SELECT updated_at FROM shopping_drafts WHERE draft_id = ?", (draft.draft_id,)
+    )
+    assert orig_row is not None
+    orig_updated_at = str(orig_row["updated_at"])
+
+    # Guard against full-draft re-hydration
+    async def _forbid_hydrate(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("_hydrate_draft must not be called by update_draft_item_compact")
+
+    monkeypatch.setattr(shopping_repo, "_hydrate_draft", _forbid_hydrate)
+
+    res = await shopping_repo.update_draft_item_compact(
+        draft.draft_id,
+        "ci_1",
+        checked=False,
+        quantity=1000.0,
+        unit="ml",
+    )
+    assert res is not None
+    item, checked_count, total_count = res
+    assert item.draft_item_id == "ci_1"
+    assert item.checked is False
+    assert item.quantity == pytest.approx(1000.0)
+    assert item.unit == "ml"
+    assert checked_count == 2
+    assert total_count == 3
+
+    updated_row = await db.fetch_one(
+        "SELECT updated_at FROM shopping_drafts WHERE draft_id = ?", (draft.draft_id,)
+    )
+    assert updated_row is not None
+    assert str(updated_row["updated_at"]) >= orig_updated_at
+
+    # No-op compact read still returns accurate item + counts
+    noop_res = await shopping_repo.update_draft_item_compact(draft.draft_id, "ci_2")
+    assert noop_res is not None
+    assert noop_res[0].draft_item_id == "ci_2"
+    assert noop_res[1] == 2
+    assert noop_res[2] == 3
+
+    # Missing item or draft returns None (with and without mutation fields)
+    assert (
+        await shopping_repo.update_draft_item_compact(draft.draft_id, "missing", checked=False)
+        is None
+    )
+    assert await shopping_repo.update_draft_item_compact("missing_draft", "ci_1") is None

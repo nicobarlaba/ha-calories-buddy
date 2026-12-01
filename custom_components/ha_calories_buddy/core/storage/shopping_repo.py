@@ -140,10 +140,8 @@ class ShoppingRepository:
             return None
         return await self._hydrate_draft(row)
 
-    async def update_draft_item(
-        self,
-        draft_id: str,
-        draft_item_id: str,
+    @staticmethod
+    def _build_item_update_clause(
         *,
         label: str | None = None,
         quantity: float | None = None,
@@ -152,9 +150,7 @@ class ShoppingRepository:
         brand: str | None = None,
         update_brand: bool = False,
         checked: bool | None = None,
-    ) -> ShoppingDraft | None:
-        """Update properties on a single ShoppingDraftItem."""
-        now_iso = datetime.now(UTC).isoformat()
+    ) -> tuple[list[str], list[object]]:
         sets: list[str] = []
         params: list[object] = []
         if label is not None:
@@ -175,6 +171,32 @@ class ShoppingRepository:
         if checked is not None:
             sets.append("checked = ?")
             params.append(1 if checked else 0)
+        return sets, params
+
+    async def update_draft_item(
+        self,
+        draft_id: str,
+        draft_item_id: str,
+        *,
+        label: str | None = None,
+        quantity: float | None = None,
+        unit: str | None = None,
+        aisle: str | None = None,
+        brand: str | None = None,
+        update_brand: bool = False,
+        checked: bool | None = None,
+    ) -> ShoppingDraft | None:
+        """Update properties on a single ShoppingDraftItem."""
+        now_iso = datetime.now(UTC).isoformat()
+        sets, params = self._build_item_update_clause(
+            label=label,
+            quantity=quantity,
+            unit=unit,
+            aisle=aisle,
+            brand=brand,
+            update_brand=update_brand,
+            checked=checked,
+        )
         if not sets:
             return await self.get_draft(draft_id)
 
@@ -195,6 +217,93 @@ class ShoppingRepository:
                 (now_iso, draft_id),
             )
         return await self.get_draft(draft_id)
+
+    async def update_draft_item_compact(
+        self,
+        draft_id: str,
+        draft_item_id: str,
+        *,
+        label: str | None = None,
+        quantity: float | None = None,
+        unit: str | None = None,
+        aisle: str | None = None,
+        brand: str | None = None,
+        update_brand: bool = False,
+        checked: bool | None = None,
+    ) -> tuple[ShoppingDraftItem, int, int] | None:
+        """Update one item and return (updated_item, checked_count, total_count)."""
+        sets, params = self._build_item_update_clause(
+            label=label,
+            quantity=quantity,
+            unit=unit,
+            aisle=aisle,
+            brand=brand,
+            update_brand=update_brand,
+            checked=checked,
+        )
+        if sets:
+            now_iso = datetime.now(UTC).isoformat()
+            params.extend([draft_item_id, draft_id])
+            async with self._db.transaction() as conn:
+                cursor = await conn.execute(
+                    f"""
+                    UPDATE shopping_draft_items
+                    SET {', '.join(sets)}
+                    WHERE draft_item_id = ? AND draft_id = ?
+                    """,
+                    tuple(params),
+                )
+                if cursor.rowcount == 0:
+                    return None
+                await conn.execute(
+                    "UPDATE shopping_drafts SET updated_at = ? WHERE draft_id = ?",
+                    (now_iso, draft_id),
+                )
+                async with conn.execute(
+                    """
+                    SELECT * FROM shopping_draft_items
+                    WHERE draft_item_id = ? AND draft_id = ?
+                    """,
+                    (draft_item_id, draft_id),
+                ) as item_cursor:
+                    item_row = await item_cursor.fetchone()
+                if item_row is None:
+                    return None
+                async with conn.execute(
+                    """
+                    SELECT
+                        COUNT(*) AS total_count,
+                        COALESCE(SUM(CASE WHEN checked != 0 THEN 1 ELSE 0 END), 0) AS checked_count
+                    FROM shopping_draft_items
+                    WHERE draft_id = ?
+                    """,
+                    (draft_id,),
+                ) as count_cursor:
+                    count_row = await count_cursor.fetchone()
+        else:
+            item_row = await self._db.fetch_one(
+                """
+                SELECT * FROM shopping_draft_items
+                WHERE draft_item_id = ? AND draft_id = ?
+                """,
+                (draft_item_id, draft_id),
+            )
+            if item_row is None:
+                return None
+            count_row = await self._db.fetch_one(
+                """
+                SELECT
+                    COUNT(*) AS total_count,
+                    COALESCE(SUM(CASE WHEN checked != 0 THEN 1 ELSE 0 END), 0) AS checked_count
+                FROM shopping_draft_items
+                WHERE draft_id = ?
+                """,
+                (draft_id,),
+            )
+
+        total_count = int(count_row["total_count"]) if count_row is not None else 0
+        checked_count = int(count_row["checked_count"]) if count_row is not None else 0
+        return self._row_to_item(item_row), checked_count, total_count
 
     async def add_draft_item(
         self, draft_id: str, item: ShoppingDraftItem
