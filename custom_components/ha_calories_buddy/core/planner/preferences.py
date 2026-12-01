@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from custom_components.ha_calories_buddy.core.models import (
     EffectiveFood,
+    MealFeedback,
     MealFeedbackRating,
     PersonProfile,
     PreferenceEntry,
@@ -359,13 +360,20 @@ class PreferenceEngine:
         self,
         profile: PersonProfile,
         reference_date: date | None = None,
+        *,
+        raw_entries: Sequence[PreferenceEntry] | None = None,
+        feedbacks: Sequence[MealFeedback] | None = None,
     ) -> PreferenceContext:
         """Merge global household rules with person overrides and consumption history."""
         ref_date = reference_date or date.today()
-        raw_entries = await self._pref_repo.list_preferences(
-            person_id=profile.person_id, include_global=True
+        entries = (
+            await self._pref_repo.list_preferences(
+                person_id=profile.person_id, include_global=True
+            )
+            if raw_entries is None
+            else raw_entries
         )
-        effective_entries = self._merge_effective_entries(raw_entries)
+        effective_entries = self._merge_effective_entries(entries)
 
         hard_terms: set[str] = set()
         for raw_term in (
@@ -418,12 +426,16 @@ class PreferenceEngine:
         eaten_today_foods, eaten_today_categories = (
             await self._meal_repo.get_eaten_today_foods(profile.person_id, ref_date)
         )
-        feedbacks = await self._pref_repo.list_feedback(profile.person_id)
+        resolved_feedbacks = (
+            await self._pref_repo.list_feedback(profile.person_id)
+            if feedbacks is None
+            else feedbacks
+        )
 
         liked_titles: list[str] = []
         disliked_titles: list[str] = []
         never_suggest: list[str] = []
-        for fb in feedbacks:
+        for fb in resolved_feedbacks:
             if fb.rating == MealFeedbackRating.LIKE:
                 liked_titles.append(fb.title)
             elif fb.rating == MealFeedbackRating.DISLIKE:

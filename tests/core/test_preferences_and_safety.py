@@ -583,3 +583,149 @@ async def test_list_preferred_brands_lightweight_and_shopping_batch_paths(
     assert len(draft.items) == 1
     assert draft.items[0].brand == "Scotti"
     assert draft.items[0].quantity == 100.0
+
+
+async def test_build_context_dedup_with_preloaded_entries_and_feedbacks(
+    db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify build_context skips duplicate preference/feedback queries when preloaded."""
+    profile_repo = ProfileRepository(db)
+    pref_repo = PreferenceRepository(db)
+    meal_repo = MealRepository(db)
+
+    today = date(2026, 11, 26)
+    alice = _person(
+        "p_alice_dedup",
+        "Alice",
+        allergies=["peanuts"],
+        dietary_regime="omnivore",
+    )
+    await profile_repo.upsert_person(alice)
+
+    await pref_repo.upsert_preference(
+        scope=PreferenceScope.GLOBAL,
+        target_type="ingredient",
+        target_value="Cilantro",
+        stance=PreferenceStance.DISLIKE,
+    )
+    await pref_repo.upsert_preference(
+        scope=PreferenceScope.PERSON,
+        person_id=alice.person_id,
+        target_type="ingredient",
+        target_value="Salmon",
+        stance=PreferenceStance.LOVE,
+    )
+    await pref_repo.upsert_preference(
+        scope=PreferenceScope.PERSON,
+        person_id=alice.person_id,
+        target_type="brand",
+        target_value="De Cecco",
+        stance=PreferenceStance.PREFERRED_BRAND,
+    )
+    await pref_repo.upsert_feedback(
+        person_id=alice.person_id,
+        title="Grilled Salmon Bowl",
+        rating=MealFeedbackRating.LIKE,
+    )
+    await pref_repo.upsert_feedback(
+        person_id=alice.person_id,
+        title="Liver Stew",
+        rating=MealFeedbackRating.NEVER_SUGGEST,
+    )
+    await meal_repo.create_meal_log(
+        MealLog(
+            log_id="log_dedup_1",
+            person_id=alice.person_id,
+            log_date=today,
+            meal_slot="Lunch",
+            logged_at=datetime.now(UTC),
+            status=MealStatus.CONFIRMED,
+            raw_input_text="Chicken and rice",
+            total_macros=Macros(kcal=550, protein_g=45, carbs_g=60, fat_g=12),
+            items=[
+                MealLogItem(
+                    item_id="item_dedup_1",
+                    log_id="log_dedup_1",
+                    food_id=None,
+                    display_name="Chicken Breast",
+                    input_quantity=150,
+                    input_unit="g",
+                    input_state=PreparationState.RAW,
+                    resolved_grams_ref=150,
+                    macros=Macros(kcal=165, protein_g=34.5, carbs_g=0, fat_g=3),
+                )
+            ],
+        )
+    )
+
+    engine = PreferenceEngine(pref_repo, meal_repo)
+    baseline = await engine.build_context(alice, reference_date=today)
+
+    preloaded_entries = await pref_repo.list_preferences(
+        person_id=alice.person_id, include_global=True
+    )
+    preloaded_feedbacks = await pref_repo.list_feedback(alice.person_id)
+
+    pref_calls = 0
+    fb_calls = 0
+    orig_list_prefs = pref_repo.list_preferences
+    orig_list_fb = pref_repo.list_feedback
+
+    async def _spy_list_prefs(*args: object, **kwargs: object) -> object:
+        nonlocal pref_calls
+        pref_calls += 1
+        return await orig_list_prefs(*args, **kwargs)  # type: ignore[arg-type]
+
+    async def _spy_list_fb(*args: object, **kwargs: object) -> object:
+        nonlocal fb_calls
+        fb_calls += 1
+        return await orig_list_fb(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(pref_repo, "list_preferences", _spy_list_prefs)
+    monkeypatch.setattr(pref_repo, "list_feedback", _spy_list_fb)
+
+    # 1. Both preloaded -> 0 calls to list_preferences and list_feedback, identical context
+    dedup = await engine.build_context(
+        alice,
+        reference_date=today,
+        raw_entries=preloaded_entries,
+        feedbacks=preloaded_feedbacks,
+    )
+    assert pref_calls == 0
+    assert fb_calls == 0
+    assert dedup == baseline
+
+    # 2. Empty preloaded sequences still skip DB queries (must check `is None`, not truthiness)
+    empty_ctx = await engine.build_context(
+        alice,
+        reference_date=today,
+        raw_entries=(),
+        feedbacks=(),
+    )
+    assert pref_calls == 0
+    assert fb_calls == 0
+    assert empty_ctx.effective_entries == []
+    assert empty_ctx.liked_titles == []
+    assert empty_ctx.never_suggest_titles == []
+    assert "peanuts" in empty_ctx.hard_constraints
+    assert "Chicken Breast" in empty_ctx.eaten_today_foods
+
+    # 3. Partial preloading only queries the missing repository method
+    only_entries_ctx = await engine.build_context(
+        alice,
+        reference_date=today,
+        raw_entries=preloaded_entries,
+    )
+    assert pref_calls == 0
+    assert fb_calls == 1
+    assert only_entries_ctx == baseline
+
+    only_feedbacks_ctx = await engine.build_context(
+        alice,
+        reference_date=today,
+        feedbacks=preloaded_feedbacks,
+    )
+    assert pref_calls == 1
+    assert fb_calls == 1
+    assert only_feedbacks_ctx == baseline

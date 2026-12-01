@@ -29,6 +29,33 @@ def _expected_weekly_rate_kg(profile: PersonProfile) -> float:
     return 0.0
 
 
+def _resolve_reference_weight_kg(
+    current_w_ema: float | None,
+    points: Sequence[TrendPoint],
+    profile: PersonProfile,
+) -> float | None:
+    """Resolve reference weight via EMA -> raw window weight -> profile initial weight."""
+    if current_w_ema is not None and current_w_ema > 0.0:
+        return round(current_w_ema, 2)
+    raw_weights = [
+        p.weight_kg
+        for p in points
+        if p.weight_kg is not None and p.weight_kg > 0.0
+    ]
+    if raw_weights:
+        return round(raw_weights[-1], 2)
+    if profile.initial_weight_kg and profile.initial_weight_kg > 0.0:
+        return round(profile.initial_weight_kg, 2)
+    return None
+
+
+def _per_kg(value: float | None, reference_weight_kg: float | None) -> float | None:
+    """Compute grams per kg of body weight rounded to 2 decimals, or None."""
+    if value is None or reference_weight_kg is None or reference_weight_kg <= 0.0:
+        return None
+    return round(value / reference_weight_kg, 2)
+
+
 def build_trends_summary(
     *,
     profile: PersonProfile,
@@ -137,6 +164,11 @@ def build_trends_summary(
                 carbs_g=round(macros.carbs_g, 1) if macros else 0.0,
                 fat_g=round(macros.fat_g, 1) if macros else 0.0,
                 fiber_g=round(macros.fiber_g or 0.0, 1) if macros else 0.0,
+                sugars_g=(
+                    round(macros.sugars_g, 1)
+                    if macros is not None and macros.sugars_g is not None
+                    else None
+                ),
                 weight_kg=round(w_raw, 2) if w_raw is not None else None,
                 weight_ema_kg=w_ema,
                 body_fat_pct=round(bf_raw, 1) if bf_raw is not None else None,
@@ -190,11 +222,29 @@ def build_trends_summary(
         if logged_days
         else 0.0
     )
+    sugar_samples = [p.sugars_g for p in logged_points if p.sugars_g is not None]
+    avg_sugars: float | None = (
+        round(sum(sugar_samples) / len(sugar_samples), 1) if sugar_samples else None
+    )
 
     ema_points = [p for p in points if p.weight_ema_kg is not None]
     bf_ema_points = [p for p in points if p.body_fat_ema_pct is not None]
     current_w_ema = ema_points[-1].weight_ema_kg if ema_points else None
     current_bf_ema = bf_ema_points[-1].body_fat_ema_pct if bf_ema_points else None
+
+    reference_weight_kg = _resolve_reference_weight_kg(current_w_ema, points, profile)
+    if reference_weight_kg is not None and reference_weight_kg > 0.0 and logged_days > 0:
+        avg_protein_g_per_kg = _per_kg(avg_protein, reference_weight_kg)
+        avg_carbs_g_per_kg = _per_kg(avg_carbs, reference_weight_kg)
+        avg_fat_g_per_kg = _per_kg(avg_fat, reference_weight_kg)
+        avg_fiber_g_per_kg = _per_kg(avg_fiber, reference_weight_kg)
+        avg_sugars_g_per_kg = _per_kg(avg_sugars, reference_weight_kg)
+    else:
+        avg_protein_g_per_kg = None
+        avg_carbs_g_per_kg = None
+        avg_fat_g_per_kg = None
+        avg_fiber_g_per_kg = None
+        avg_sugars_g_per_kg = None
 
     expected_rate = _expected_weekly_rate_kg(profile)
     actual_rate: float | None = None
@@ -302,6 +352,13 @@ def build_trends_summary(
         avg_carbs_g=avg_carbs,
         avg_fat_g=avg_fat,
         avg_fiber_g=avg_fiber,
+        avg_sugars_g=avg_sugars,
+        reference_weight_kg=reference_weight_kg,
+        avg_protein_g_per_kg=avg_protein_g_per_kg,
+        avg_carbs_g_per_kg=avg_carbs_g_per_kg,
+        avg_fat_g_per_kg=avg_fat_g_per_kg,
+        avg_fiber_g_per_kg=avg_fiber_g_per_kg,
+        avg_sugars_g_per_kg=avg_sugars_g_per_kg,
         target_protein_g=round(current_targets.protein_g, 1),
         target_carbs_g=round(current_targets.carbs_g, 1),
         target_fat_g=round(current_targets.fat_g, 1),

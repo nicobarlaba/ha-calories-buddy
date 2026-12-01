@@ -17,6 +17,7 @@ from custom_components.ha_calories_buddy.core.models import (
     Sex,
     TargetMode,
     TDEEEngineType,
+    TrendPoint,
 )
 from custom_components.ha_calories_buddy.core.physiology.bmr import calculate_bmr
 from custom_components.ha_calories_buddy.core.physiology.targets import (
@@ -30,6 +31,7 @@ from custom_components.ha_calories_buddy.core.physiology.tdee import (
     update_ema,
 )
 from custom_components.ha_calories_buddy.core.physiology.trends import (
+    _resolve_reference_weight_kg,
     build_trends_summary,
 )
 
@@ -446,3 +448,256 @@ def test_trends_seeds_fallback_ema_from_pre_window_snapshots() -> None:
     assert first_point.weight_ema_kg != pytest.approx(80.0)
     assert first_point.kcal_target == pytest.approx(2200.0)
     assert summary.points[-1].kcal_target == pytest.approx(2200.0)
+
+
+def test_trends_reference_weight_fallback_chain_and_per_kg_rounding() -> None:
+    """Verify 3-step reference_weight_kg fallback chain, <=0/0-logged guards, and 2-decimal g/kg."""
+    today = date(2026, 11, 26)
+    profile = PersonProfile(
+        person_id="p_gkg",
+        config_entry_id="ce_gkg",
+        display_name="Elena",
+        sex=Sex.FEMALE,
+        initial_weight_kg=75.0,
+    )
+    tdee = calculate_static_tdee(1650.0, "mifflin_st_jeor", ActivityLevel.MODERATE)
+    targets = TargetResult(
+        target_kcal=2000.0,
+        protein_g=140.0,
+        carbs_g=210.0,
+        fat_g=60.0,
+        fiber_g=28.0,
+        mode=TargetMode.PHYSIOLOGY,
+    )
+    daily_macros = {
+        today: Macros(
+            kcal=2050.0,
+            protein_g=150.0,
+            carbs_g=240.0,
+            fat_g=65.0,
+            fiber_g=31.0,
+            sugars_g=42.5,
+        )
+    }
+
+    # Level 1: latest weight_ema_kg in window takes precedence over raw weight_kg & initial_weight_kg
+    snaps_ema = [
+        BiometricSnapshot(
+            snapshot_id="s_ema_1",
+            person_id="p_gkg",
+            snap_date=today - timedelta(days=3),
+            weight_kg=79.0,
+            weight_ema_kg=78.5,
+        ),
+        BiometricSnapshot(
+            snapshot_id="s_ema_2",
+            person_id="p_gkg",
+            snap_date=today,
+            weight_kg=78.9,
+            weight_ema_kg=77.3,
+        ),
+    ]
+    summary_ema = build_trends_summary(
+        profile=profile,
+        snapshots=snaps_ema,
+        daily_macros=daily_macros,
+        current_tdee=tdee,
+        current_targets=targets,
+        today=today,
+        days=7,
+    )
+    assert summary_ema.reference_weight_kg == 77.3
+    # 150/77.3=1.9405 -> 1.94; 240/77.3=3.1048 -> 3.10; 65/77.3=0.8409 -> 0.84;
+    # 31/77.3=0.4010 -> 0.40; 42.5/77.3=0.5498 -> 0.55
+    assert summary_ema.avg_protein_g_per_kg == 1.94
+    assert summary_ema.avg_carbs_g_per_kg == 3.1
+    assert summary_ema.avg_fat_g_per_kg == 0.84
+    assert summary_ema.avg_fiber_g_per_kg == 0.4
+    assert summary_ema.avg_sugars_g_per_kg == 0.55
+
+    # Level 2: latest raw weight_kg in window when current_w_ema is None or non-positive
+    synthetic_points = [
+        TrendPoint(point_date=today - timedelta(days=2), weight_kg=79.1, weight_ema_kg=None),
+        TrendPoint(point_date=today, weight_kg=78.346, weight_ema_kg=None),
+    ]
+    assert _resolve_reference_weight_kg(None, synthetic_points, profile) == 78.35
+    snaps_nonpos_ema = [
+        BiometricSnapshot.model_construct(
+            snapshot_id="s_raw_1",
+            person_id="p_gkg",
+            snap_date=today - timedelta(days=2),
+            weight_kg=79.5,
+            weight_ema_kg=0.0,
+        ),
+        BiometricSnapshot.model_construct(
+            snapshot_id="s_raw_2",
+            person_id="p_gkg",
+            snap_date=today,
+            weight_kg=78.4,
+            weight_ema_kg=0.0,
+        ),
+    ]
+    summary_raw = build_trends_summary(
+        profile=profile,
+        snapshots=snaps_nonpos_ema,
+        daily_macros=daily_macros,
+        current_tdee=tdee,
+        current_targets=targets,
+        today=today,
+        days=7,
+    )
+    assert summary_raw.reference_weight_kg == 78.4
+    assert summary_raw.avg_protein_g_per_kg == round(150.0 / 78.4, 2)
+    assert summary_raw.avg_carbs_g_per_kg == round(240.0 / 78.4, 2)
+    assert summary_raw.avg_fat_g_per_kg == round(65.0 / 78.4, 2)
+    assert summary_raw.avg_fiber_g_per_kg == round(31.0 / 78.4, 2)
+    assert summary_raw.avg_sugars_g_per_kg == round(42.5 / 78.4, 2)
+
+    # Level 3: fallback to profile.initial_weight_kg when no snapshots exist in window
+    summary_init = build_trends_summary(
+        profile=profile,
+        snapshots=[],
+        daily_macros=daily_macros,
+        current_tdee=tdee,
+        current_targets=targets,
+        today=today,
+        days=7,
+    )
+    assert summary_init.reference_weight_kg == 75.0
+    assert summary_init.avg_protein_g_per_kg == 2.0
+    assert summary_init.avg_carbs_g_per_kg == 3.2
+    assert summary_init.avg_fat_g_per_kg == 0.87
+    assert summary_init.avg_fiber_g_per_kg == 0.41
+    assert summary_init.avg_sugars_g_per_kg == 0.57
+
+    # Guard 1: non-positive reference weight (<= 0.0) -> reference_weight_kg and all g/kg are None
+    zero_weight_profile = profile.model_copy(update={"initial_weight_kg": 0.0})
+    summary_zero_w = build_trends_summary(
+        profile=zero_weight_profile,
+        snapshots=[],
+        daily_macros=daily_macros,
+        current_tdee=tdee,
+        current_targets=targets,
+        today=today,
+        days=7,
+    )
+    assert summary_zero_w.reference_weight_kg is None
+    assert summary_zero_w.avg_protein_g_per_kg is None
+    assert summary_zero_w.avg_carbs_g_per_kg is None
+    assert summary_zero_w.avg_fat_g_per_kg is None
+    assert summary_zero_w.avg_fiber_g_per_kg is None
+    assert summary_zero_w.avg_sugars_g_per_kg is None
+
+    # Guard 2: 0 logged days -> reference_weight_kg still resolved, but all g/kg and avg_sugars_g are None
+    summary_no_logs = build_trends_summary(
+        profile=profile,
+        snapshots=snaps_ema,
+        daily_macros={},
+        current_tdee=tdee,
+        current_targets=targets,
+        today=today,
+        days=7,
+    )
+    assert summary_no_logs.logged_days == 0
+    assert summary_no_logs.reference_weight_kg == 77.3
+    assert summary_no_logs.avg_sugars_g is None
+    assert summary_no_logs.avg_protein_g_per_kg is None
+    assert summary_no_logs.avg_carbs_g_per_kg is None
+    assert summary_no_logs.avg_fat_g_per_kg is None
+    assert summary_no_logs.avg_fiber_g_per_kg is None
+    assert summary_no_logs.avg_sugars_g_per_kg is None
+
+
+def test_trends_sugars_ignores_legacy_none_and_counts_tracked_zero() -> None:
+    """Verify avg_sugars_g excludes legacy None days while averaging tracked 0.0 days."""
+    today = date(2026, 11, 26)
+    profile = PersonProfile(
+        person_id="p_sug",
+        config_entry_id="ce_sug",
+        display_name="Marco",
+        sex=Sex.MALE,
+        initial_weight_kg=80.0,
+    )
+    tdee = calculate_static_tdee(1800.0, "mifflin_st_jeor", ActivityLevel.MODERATE)
+    targets = TargetResult(
+        target_kcal=2200.0,
+        protein_g=160.0,
+        carbs_g=240.0,
+        fat_g=67.0,
+        fiber_g=31.0,
+        mode=TargetMode.PHYSIOLOGY,
+    )
+
+    # Mix of legacy None day, tracked positive sugars day, tracked 0.0 sugars day, and unlogged day
+    mixed_macros = {
+        today - timedelta(days=3): Macros(
+            kcal=2100.0, protein_g=150.0, carbs_g=220.0, fat_g=65.0, fiber_g=28.0, sugars_g=None
+        ),
+        today - timedelta(days=2): Macros(
+            kcal=2000.0, protein_g=140.0, carbs_g=200.0, fat_g=60.0, fiber_g=25.0, sugars_g=30.04
+        ),
+        today - timedelta(days=1): Macros(
+            kcal=1900.0, protein_g=170.0, carbs_g=100.0, fat_g=70.0, fiber_g=20.0, sugars_g=0.0
+        ),
+        today: Macros(
+            kcal=0.0, protein_g=0.0, carbs_g=0.0, fat_g=0.0, fiber_g=0.0, sugars_g=99.0
+        ),
+    }
+    summary_mixed = build_trends_summary(
+        profile=profile,
+        snapshots=[],
+        daily_macros=mixed_macros,
+        current_tdee=tdee,
+        current_targets=targets,
+        today=today,
+        days=7,
+    )
+    by_date = {p.point_date: p for p in summary_mixed.points}
+    assert by_date[today - timedelta(days=3)].sugars_g is None
+    assert by_date[today - timedelta(days=2)].sugars_g == 30.0
+    assert by_date[today - timedelta(days=1)].sugars_g == 0.0
+    assert by_date[today - timedelta(days=4)].sugars_g is None
+    # Logged days = 3, tracked sugars logged days = 2 (30.0 and 0.0) -> avg = 15.0 (NOT 10.0, NOT 30.0)
+    assert summary_mixed.logged_days == 3
+    assert summary_mixed.avg_sugars_g == 15.0
+    assert summary_mixed.avg_sugars_g_per_kg == round(15.0 / 80.0, 2)
+
+    # All legacy None logged days -> avg_sugars_g and avg_sugars_g_per_kg are None, other g/kg still computed
+    legacy_only = {
+        today - timedelta(days=1): Macros(
+            kcal=2000.0, protein_g=160.0, carbs_g=240.0, fat_g=64.0, fiber_g=32.0, sugars_g=None
+        )
+    }
+    summary_legacy = build_trends_summary(
+        profile=profile,
+        snapshots=[],
+        daily_macros=legacy_only,
+        current_tdee=tdee,
+        current_targets=targets,
+        today=today,
+        days=7,
+    )
+    assert summary_legacy.avg_sugars_g is None
+    assert summary_legacy.avg_sugars_g_per_kg is None
+    assert summary_legacy.avg_protein_g_per_kg == 2.0
+    assert summary_legacy.avg_carbs_g_per_kg == 3.0
+    assert summary_legacy.avg_fat_g_per_kg == 0.8
+    assert summary_legacy.avg_fiber_g_per_kg == 0.4
+
+    # All tracked 0.0 logged days -> avg_sugars_g == 0.0 and avg_sugars_g_per_kg == 0.0 (not None)
+    zero_tracked = {
+        today: Macros(
+            kcal=1800.0, protein_g=160.0, carbs_g=0.0, fat_g=80.0, fiber_g=0.0, sugars_g=0.0
+        )
+    }
+    summary_zero_sugars = build_trends_summary(
+        profile=profile,
+        snapshots=[],
+        daily_macros=zero_tracked,
+        current_tdee=tdee,
+        current_targets=targets,
+        today=today,
+        days=7,
+    )
+    assert summary_zero_sugars.avg_sugars_g == 0.0
+    assert summary_zero_sugars.avg_sugars_g_per_kg == 0.0
