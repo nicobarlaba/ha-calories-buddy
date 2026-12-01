@@ -15,12 +15,18 @@ def compute_macros_for_grams(macros_per_100g: Macros, ref_grams: float) -> Macro
         if macros_per_100g.fiber_g is not None
         else None
     )
+    sugars = (
+        round(macros_per_100g.sugars_g * factor, 1)
+        if macros_per_100g.sugars_g is not None
+        else None
+    )
     return Macros(
         kcal=round(macros_per_100g.kcal * factor, 1),
         protein_g=round(macros_per_100g.protein_g * factor, 1),
         carbs_g=round(macros_per_100g.carbs_g * factor, 1),
         fat_g=round(macros_per_100g.fat_g * factor, 1),
         fiber_g=fiber,
+        sugars_g=sugars,
     )
 
 
@@ -34,10 +40,14 @@ def sum_macros(items: Sequence[Macros]) -> Macros:
     fiber_values = [m.fiber_g for m in items if m.fiber_g is not None]
     fiber = round(sum(fiber_values), 1) if fiber_values else None
 
+    sugars_values = [m.sugars_g for m in items if m.sugars_g is not None]
+    sugars = round(sum(sugars_values), 1) if sugars_values else None
+
     return Macros(
         kcal=round(kcal, 1),
         protein_g=round(protein, 1),
         carbs_g=round(carbs, 1),
         fat_g=round(fat, 1),
         fiber_g=fiber,
+        sugars_g=sugars,
     )

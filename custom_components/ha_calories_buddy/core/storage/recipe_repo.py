@@ -29,12 +29,23 @@ def compute_recipe_breakdown(
     scale_srv = 1.0 / safe_servings
 
     grams_per_serving = round(safe_weight * scale_srv, 1)
+    sugars_per_100g = (
+        round(total_macros.sugars_g * scale_100, 1)
+        if total_macros.sugars_g is not None
+        else None
+    )
+    sugars_per_serving = (
+        round(total_macros.sugars_g * scale_srv, 1)
+        if total_macros.sugars_g is not None
+        else None
+    )
     macros_per_100g = Macros(
         kcal=round(total_macros.kcal * scale_100, 1),
         protein_g=round(total_macros.protein_g * scale_100, 1),
         carbs_g=round(total_macros.carbs_g * scale_100, 1),
         fat_g=round(total_macros.fat_g * scale_100, 1),
         fiber_g=round((total_macros.fiber_g or 0.0) * scale_100, 1),
+        sugars_g=sugars_per_100g,
     )
     macros_per_serving = Macros(
         kcal=round(total_macros.kcal * scale_srv, 1),
@@ -42,6 +53,7 @@ def compute_recipe_breakdown(
         carbs_g=round(total_macros.carbs_g * scale_srv, 1),
         fat_g=round(total_macros.fat_g * scale_srv, 1),
         fiber_g=round((total_macros.fiber_g or 0.0) * scale_srv, 1),
+        sugars_g=sugars_per_serving,
     )
     return grams_per_serving, macros_per_100g, macros_per_serving
 
@@ -117,8 +129,8 @@ class RecipeRepository:
                     INSERT INTO recipe_ingredients (
                         ingredient_id, recipe_id, sort_order, food_id, display_name,
                         input_quantity, input_unit, input_state, grams,
-                        kcal, protein, carbs, fat, fiber
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        kcal, protein, carbs, fat, fiber, sugars
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (
@@ -136,6 +148,7 @@ class RecipeRepository:
                             float(ing.macros.carbs_g),
                             float(ing.macros.fat_g),
                             ing.macros.fiber_g,
+                            ing.macros.sugars_g,
                         )
                         for idx, ing in enumerate(recipe.ingredients)
                     ],
@@ -251,6 +264,7 @@ class RecipeRepository:
         )
         ings_by_recipe: dict[str, list[RecipeIngredient]] = {}
         for ir in ing_rows:
+            ir_keys = ir.keys()
             ings_by_recipe.setdefault(str(ir["recipe_id"]), []).append(
                 RecipeIngredient(
                     ingredient_id=str(ir["ingredient_id"]),
@@ -270,6 +284,11 @@ class RecipeRepository:
                         fiber_g=(
                             float(ir["fiber"])
                             if ir["fiber"] is not None
+                            else None
+                        ),
+                        sugars_g=(
+                            float(ir["sugars"])
+                            if "sugars" in ir_keys and ir["sugars"] is not None
                             else None
                         ),
                     ),

@@ -55,6 +55,7 @@ class WarningCode(StrEnum):
     ATWATER_WARNING = "atwater_warning"
     LLM_ESTIMATED = "llm_estimated"
     UNKNOWN_UNIT = "unknown_unit"
+    ESTIMATED_PORTION = "estimated_portion"
 
 
 class MealStatus(StrEnum):
@@ -143,6 +144,7 @@ class Macros(BaseModel):
     carbs_g: float = Field(ge=0.0)
     fat_g: float = Field(ge=0.0)
     fiber_g: float | None = Field(default=None, ge=0.0)
+    sugars_g: float | None = Field(default=None, ge=0.0)
 
 
 class FoodPortion(BaseModel):
@@ -189,6 +191,7 @@ class PersonFoodOverride(BaseModel):
     carbs_g_per_100g: float | None = Field(default=None, ge=0.0)
     fat_g_per_100g: float | None = Field(default=None, ge=0.0)
     fiber_g_per_100g: float | None = Field(default=None, ge=0.0)
+    sugars_g_per_100g: float | None = Field(default=None, ge=0.0)
     yield_factor: float | None = Field(default=None, gt=0.0)
     custom_portions: dict[str, float] = Field(default_factory=dict)
     updated_at: datetime = Field(default_factory=utc_now)
@@ -407,6 +410,7 @@ class PlannedIngredient(BaseModel):
     name: str
     brand: str | None = None
     grams: float = Field(gt=0.0)
+    base_grams: float | None = Field(default=None, gt=0.0)
     preparation_state: PreparationState = PreparationState.READY_TO_EAT
     role: IngredientRole = IngredientRole.PRODUCE_FIXED
     course: str | None = None
@@ -627,6 +631,7 @@ class TrendPoint(BaseModel):
     carbs_g: float = 0.0
     fat_g: float = 0.0
     fiber_g: float = 0.0
+    sugars_g: float | None = None
     weight_kg: float | None = None
     weight_ema_kg: float | None = None
     body_fat_pct: float | None = None
@@ -683,6 +688,13 @@ class TrendsSummary(BaseModel):
     avg_carbs_g: float
     avg_fat_g: float
     avg_fiber_g: float
+    avg_sugars_g: float | None = None
+    reference_weight_kg: float | None = None
+    avg_protein_g_per_kg: float | None = None
+    avg_carbs_g_per_kg: float | None = None
+    avg_fat_g_per_kg: float | None = None
+    avg_fiber_g_per_kg: float | None = None
+    avg_sugars_g_per_kg: float | None = None
     target_protein_g: float
     target_carbs_g: float
     target_fat_g: float

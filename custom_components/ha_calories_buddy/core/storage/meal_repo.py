@@ -32,6 +32,8 @@ def _aggregate_daily_totals(
     fat = 0.0
     fiber_total = 0.0
     has_fiber = False
+    sugars_total = 0.0
+    has_sugars = False
     confirmed_count = 0
     pending_count = 0
     by_slot: dict[str, Macros] = {}
@@ -51,6 +53,9 @@ def _aggregate_daily_totals(
         if macros.fiber_g is not None:
             has_fiber = True
             fiber_total += macros.fiber_g
+        if macros.sugars_g is not None:
+            has_sugars = True
+            sugars_total += macros.sugars_g
 
         prev = by_slot.get(meal_slot)
         if prev is None:
@@ -59,12 +64,16 @@ def _aggregate_daily_totals(
             slot_fiber: float | None = None
             if prev.fiber_g is not None or macros.fiber_g is not None:
                 slot_fiber = round((prev.fiber_g or 0.0) + (macros.fiber_g or 0.0), 1)
+            slot_sugars: float | None = None
+            if prev.sugars_g is not None or macros.sugars_g is not None:
+                slot_sugars = round((prev.sugars_g or 0.0) + (macros.sugars_g or 0.0), 1)
             by_slot[meal_slot] = Macros(
                 kcal=round(prev.kcal + macros.kcal, 1),
                 protein_g=round(prev.protein_g + macros.protein_g, 1),
                 carbs_g=round(prev.carbs_g + macros.carbs_g, 1),
                 fat_g=round(prev.fat_g + macros.fat_g, 1),
                 fiber_g=slot_fiber,
+                sugars_g=slot_sugars,
             )
 
     return DailyTotals(
@@ -75,6 +84,7 @@ def _aggregate_daily_totals(
             carbs_g=round(carbs, 1),
             fat_g=round(fat, 1),
             fiber_g=round(fiber_total, 1) if has_fiber else None,
+            sugars_g=round(sugars_total, 1) if has_sugars else None,
         ),
         confirmed_count=confirmed_count,
         pending_count=pending_count,
@@ -107,8 +117,8 @@ class MealRepository:
                     log_id, person_id, log_date, meal_slot, logged_at,
                     status, source_channel, raw_input_text,
                     total_kcal, total_protein, total_carbs, total_fat,
-                    total_fiber, plan_item_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    total_fiber, total_sugars, plan_item_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     meal_log.log_id,
@@ -124,6 +134,7 @@ class MealRepository:
                     meal_log.total_macros.carbs_g,
                     meal_log.total_macros.fat_g,
                     meal_log.total_macros.fiber_g,
+                    meal_log.total_macros.sugars_g,
                     meal_log.plan_item_id,
                 ),
             )
@@ -134,9 +145,9 @@ class MealRepository:
                     INSERT INTO meal_log_items (
                         item_id, log_id, food_id, display_name, brand,
                         input_quantity, input_unit, input_state,
-                        resolved_grams_ref, kcal, protein, carbs, fat, fiber,
+                        resolved_grams_ref, kcal, protein, carbs, fat, fiber, sugars,
                         confidence, warning_code, warning_detail
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (
@@ -154,6 +165,7 @@ class MealRepository:
                             item.macros.carbs_g,
                             item.macros.fat_g,
                             item.macros.fiber_g,
+                            item.macros.sugars_g,
                             item.confidence.value,
                             item.warning_code.value if item.warning_code else None,
                             item.warning_detail,
@@ -235,7 +247,7 @@ class MealRepository:
         rows = await self._db.fetch_all(
             """
             SELECT meal_slot, status, total_kcal, total_protein,
-                   total_carbs, total_fat, total_fiber
+                   total_carbs, total_fat, total_fiber, total_sugars
             FROM meal_logs
             WHERE person_id = ? AND log_date = ? AND status != 'deleted'
             """,
@@ -253,6 +265,11 @@ class MealRepository:
                     fiber_g=(
                         float(row["total_fiber"])
                         if row["total_fiber"] is not None
+                        else None
+                    ),
+                    sugars_g=(
+                        float(row["total_sugars"])
+                        if row["total_sugars"] is not None
                         else None
                     ),
                 ),
@@ -327,6 +344,7 @@ class MealRepository:
                 macros.carbs_g,
                 macros.fat_g,
                 macros.fiber_g,
+                macros.sugars_g,
                 confidence.value,
                 warning_code.value if warning_code else None,
                 warning_detail,
@@ -350,6 +368,7 @@ class MealRepository:
                     carbs = ?,
                     fat = ?,
                     fiber = ?,
+                    sugars = ?,
                     confidence = ?,
                     warning_code = ?,
                     warning_detail = ?
@@ -382,9 +401,9 @@ class MealRepository:
                 INSERT INTO meal_log_items (
                     item_id, log_id, food_id, display_name, brand,
                     input_quantity, input_unit, input_state,
-                    resolved_grams_ref, kcal, protein, carbs, fat, fiber,
+                    resolved_grams_ref, kcal, protein, carbs, fat, fiber, sugars,
                     confidence, warning_code, warning_detail
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     item.item_id,
@@ -401,6 +420,7 @@ class MealRepository:
                     item.macros.carbs_g,
                     item.macros.fat_g,
                     item.macros.fiber_g,
+                    item.macros.sugars_g,
                     item.confidence.value,
                     item.warning_code.value if item.warning_code else None,
                     item.warning_detail,
@@ -472,7 +492,8 @@ class MealRepository:
                 COALESCE(SUM(protein), 0) AS protein,
                 COALESCE(SUM(carbs), 0) AS carbs,
                 COALESCE(SUM(fat), 0) AS fat,
-                SUM(fiber) AS fiber
+                SUM(fiber) AS fiber,
+                SUM(sugars) AS sugars
             FROM meal_log_items
             WHERE log_id = ?
             """,
@@ -486,7 +507,8 @@ class MealRepository:
                 """
                 UPDATE meal_logs
                 SET status = ?, total_kcal = 0, total_protein = 0,
-                    total_carbs = 0, total_fat = 0, total_fiber = NULL
+                    total_carbs = 0, total_fat = 0, total_fiber = NULL,
+                    total_sugars = NULL
                 WHERE log_id = ? AND person_id = ?
                 """,
                 (MealStatus.DELETED.value, log_id, person_id),
@@ -496,7 +518,7 @@ class MealRepository:
                 """
                 UPDATE meal_logs
                 SET total_kcal = ?, total_protein = ?, total_carbs = ?,
-                    total_fat = ?, total_fiber = ?
+                    total_fat = ?, total_fiber = ?, total_sugars = ?
                 WHERE log_id = ? AND person_id = ?
                 """,
                 (
@@ -505,6 +527,7 @@ class MealRepository:
                     round(float(agg["carbs"]), 1),
                     round(float(agg["fat"]), 1),
                     round(float(agg["fiber"]), 1) if agg["fiber"] is not None else None,
+                    round(float(agg["sugars"]), 1) if agg["sugars"] is not None else None,
                     log_id,
                     person_id,
                 ),
@@ -682,7 +705,8 @@ class MealRepository:
                    SUM(total_protein) AS protein,
                    SUM(total_carbs) AS carbs,
                    SUM(total_fat) AS fat,
-                   SUM(COALESCE(total_fiber, 0.0)) AS fiber
+                   SUM(COALESCE(total_fiber, 0.0)) AS fiber,
+                   SUM(total_sugars) AS sugars
             FROM meal_logs
             WHERE person_id = ? AND log_date >= ? AND log_date <= ? AND status = ?
             GROUP BY log_date
@@ -702,6 +726,11 @@ class MealRepository:
                 carbs_g=round(float(row["carbs"] or 0.0), 1),
                 fat_g=round(float(row["fat"] or 0.0), 1),
                 fiber_g=round(float(row["fiber"] or 0.0), 1),
+                sugars_g=(
+                    round(float(row["sugars"]), 1)
+                    if row["sugars"] is not None
+                    else None
+                ),
             )
             for row in rows
         }
@@ -716,6 +745,7 @@ class MealRepository:
         )
         grouped: dict[str, list[MealLogItem]] = {}
         for row in rows:
+            row_keys = row.keys()
             item = MealLogItem(
                 item_id=row["item_id"],
                 log_id=row["log_id"],
@@ -732,6 +762,11 @@ class MealRepository:
                     carbs_g=float(row["carbs"]),
                     fat_g=float(row["fat"]),
                     fiber_g=float(row["fiber"]) if row["fiber"] is not None else None,
+                    sugars_g=(
+                        float(row["sugars"])
+                        if "sugars" in row_keys and row["sugars"] is not None
+                        else None
+                    ),
                 ),
                 confidence=ConfidenceLevel(row["confidence"]),
                 warning_code=(
@@ -746,6 +781,7 @@ class MealRepository:
     def _row_to_meal_log(
         row: aiosqlite.Row, items: list[MealLogItem]
     ) -> MealLog:
+        row_keys = row.keys()
         return MealLog(
             log_id=row["log_id"],
             person_id=row["person_id"],
@@ -763,6 +799,11 @@ class MealRepository:
                 fiber_g=(
                     float(row["total_fiber"])
                     if row["total_fiber"] is not None
+                    else None
+                ),
+                sugars_g=(
+                    float(row["total_sugars"])
+                    if "total_sugars" in row_keys and row["total_sugars"] is not None
                     else None
                 ),
             ),

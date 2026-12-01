@@ -31,20 +31,156 @@ CATEGORY_GROUPS: dict[str, tuple[str, ...]] = {
     "dairy": ("dairy",),
     "produce": ("vegetables", "fruit"),
     "fats": ("oil", "nuts"),
-    "other": ("snack", "beverage", "other"),
+    "other": ("snack", "beverage", "pizza", "prepared_meal", "bakery", "other"),
 }
 
 _SQL_IN_CHUNK_SIZE = 450
+
+_LEXICAL_STOP_WORDS = frozenset(
+    {
+        "di",
+        "da",
+        "del",
+        "della",
+        "dello",
+        "dei",
+        "degli",
+        "delle",
+        "d",
+        "al",
+        "alla",
+        "allo",
+        "ai",
+        "agli",
+        "alle",
+        "con",
+        "in",
+        "a",
+        "e",
+        "o",
+        "il",
+        "lo",
+        "la",
+        "i",
+        "gli",
+        "le",
+        "un",
+        "uno",
+        "una",
+        "of",
+        "with",
+        "and",
+        "or",
+        "the",
+        "for",
+        "to",
+    }
+)
+
+_ITALIAN_MODIFIER_PREPS = frozenset(
+    {"di", "d", "al", "alla", "allo", "alle", "ai", "con", "del", "della", "delle"}
+)
+
+_TRANSFORMER_NOUNS = frozenset(
+    {
+        "lievito",
+        "aceto",
+        "olio",
+        "farina",
+        "amido",
+        "fecola",
+        "salsa",
+        "sugo",
+        "crema",
+        "sciroppo",
+        "aroma",
+        "estratto",
+        "essenza",
+        "polvere",
+        "brodo",
+        "dado",
+        "succo",
+        "spremuta",
+        "liquore",
+        "yeast",
+        "vinegar",
+        "oil",
+        "flour",
+        "starch",
+        "sauce",
+        "cream",
+        "syrup",
+        "flavoring",
+        "flavouring",
+        "extract",
+        "essence",
+        "powder",
+        "broth",
+        "stock",
+        "juice",
+        "liqueur",
+    }
+)
+
+_STRICT_LIQUID_UNIT_CANONICAL: dict[str, str] = {
+    "ml": "ml",
+    "l": "l",
+    "lt": "l",
+    "litro": "l",
+    "litri": "l",
+    "glass": "cup",
+    "bicchiere": "cup",
+    "bicchieri": "cup",
+    "calice": "cup",
+    "calici": "cup",
+    "lattina": "can",
+    "lattine": "can",
+    "bottle": "bottle",
+    "bottiglia": "bottle",
+    "bottiglie": "bottle",
+    "pint": "pint",
+    "pinta": "pint",
+    "pinte": "pint",
+}
+
+_STRICT_LIQUID_UNIT_ALIASES = frozenset(_STRICT_LIQUID_UNIT_CANONICAL.keys())
+_LIQUID_CATEGORIES = frozenset({"beverage", "oil", "dairy"})
+_LIQUID_NAME_HINTS = frozenset(
+    {
+        "brodo",
+        "broth",
+        "salsa",
+        "sauce",
+        "passata",
+        "aceto",
+        "vinegar",
+        "sciroppo",
+        "syrup",
+        "latte",
+        "milk",
+        "succo",
+        "juice",
+        "spremuta",
+        "birra",
+        "beer",
+        "vino",
+        "wine",
+        "caffe",
+        "coffee",
+        "te",
+        "tea",
+    }
+)
 
 _UPSERT_GLOBAL_FOOD_SQL = """
     INSERT INTO global_foods (
         food_id, name, name_it, normalized_name, aliases_text,
         brand, normalized_brand, barcode_ean, category,
         preparation_state, kcal_per_100g, protein_per_100g,
-        carbs_per_100g, fat_per_100g, fiber_per_100g,
+        carbs_per_100g, fat_per_100g, fiber_per_100g, sugars_per_100g,
         label_standard, yield_factor, source, verified,
         atwater_warning, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(food_id) DO UPDATE SET
         name = excluded.name,
         name_it = COALESCE(excluded.name_it, global_foods.name_it),
@@ -63,6 +199,7 @@ _UPSERT_GLOBAL_FOOD_SQL = """
         carbs_per_100g = excluded.carbs_per_100g,
         fat_per_100g = excluded.fat_per_100g,
         fiber_per_100g = excluded.fiber_per_100g,
+        sugars_per_100g = excluded.sugars_per_100g,
         label_standard = excluded.label_standard,
         yield_factor = excluded.yield_factor,
         source = excluded.source,
@@ -87,6 +224,8 @@ class _PreparedCandidate:
     food: EffectiveFood
     names: tuple[str, ...]
     name_tokens: tuple[frozenset[str], ...]
+    content_tokens: tuple[tuple[str, ...], ...]
+    content_sets: tuple[frozenset[str], ...]
     norm_brand: str
     norm_alias: str
 
@@ -386,6 +525,7 @@ class FoodRepository:
         person_id: str | None = None,
         preferred_state: PreparationState | None = None,
         strict_brand: bool = False,
+        unit: str | None = None,
     ) -> EffectiveFood | None:
         """Find the single best matching food in local Vault/Overrides."""
         candidates = await self.search(name, person_id=person_id, brand=brand, limit=25)
@@ -394,6 +534,8 @@ class FoodRepository:
 
         norm_q = normalize_text(name)
         q_tokens = frozenset(norm_q.split())
+        q_content = self._extract_content_tokens(norm_q)
+        q_content_set = frozenset(q_content)
         norm_brand = normalize_text(brand) if brand else ""
 
         prepared = [self._prepare_candidate(c) for c in candidates]
@@ -406,9 +548,20 @@ class FoodRepository:
 
         best_food: EffectiveFood | None = None
         best_score = float("-inf")
-        best_lexical = 0.0
         for prep in prepared:
-            lexical = self._prepared_lexical_score(prep, norm_q, q_tokens)
+            lexical = self._prepared_lexical_score(
+                prep,
+                norm_q,
+                q_tokens,
+                q_content=q_content,
+                q_content_set=q_content_set,
+            )
+            effective_lexical = lexical
+            if lexical < 80.0 and self._is_liquid_unit_mismatch(prep, unit):
+                effective_lexical = max(0.0, lexical - 15.0)
+            # Require sufficient lexical similarity (30.0+ on F1/Jaccard scale)
+            if norm_q and effective_lexical < 30.0:
+                continue
             total = self._score_prepared(
                 prep,
                 norm_q,
@@ -416,15 +569,12 @@ class FoodRepository:
                 norm_brand,
                 preferred_state=preferred_state,
                 lexical_override=lexical,
+                unit=unit,
             )
             if total > best_score:
                 best_score = total
-                best_lexical = lexical
                 best_food = prep.food
 
-        # Require at least 50% lexical overlap (20.0+ out of 40.0+) to avoid false matches
-        if best_food is None or (norm_q and best_lexical < 20.0):
-            return None
         return best_food
 
     async def upsert_global_food(
@@ -551,6 +701,7 @@ class FoodRepository:
                         food.macros_per_100g.carbs_g,
                         food.macros_per_100g.fat_g,
                         food.macros_per_100g.fiber_g,
+                        food.macros_per_100g.sugars_g,
                         food.label_standard.value,
                         food.yield_factor,
                         food.source.value,
@@ -619,9 +770,9 @@ class FoodRepository:
                 INSERT INTO person_food_overrides (
                     override_id, person_id, food_id, preferred_alias,
                     kcal_per_100g, protein_per_100g, carbs_per_100g,
-                    fat_per_100g, fiber_per_100g, yield_factor,
+                    fat_per_100g, fiber_per_100g, sugars_per_100g, yield_factor,
                     custom_portions_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(person_id, food_id) DO UPDATE SET
                     preferred_alias = COALESCE(excluded.preferred_alias, person_food_overrides.preferred_alias),
                     kcal_per_100g = COALESCE(excluded.kcal_per_100g, person_food_overrides.kcal_per_100g),
@@ -629,6 +780,7 @@ class FoodRepository:
                     carbs_per_100g = COALESCE(excluded.carbs_per_100g, person_food_overrides.carbs_per_100g),
                     fat_per_100g = COALESCE(excluded.fat_per_100g, person_food_overrides.fat_per_100g),
                     fiber_per_100g = COALESCE(excluded.fiber_per_100g, person_food_overrides.fiber_per_100g),
+                    sugars_per_100g = COALESCE(excluded.sugars_per_100g, person_food_overrides.sugars_per_100g),
                     yield_factor = COALESCE(excluded.yield_factor, person_food_overrides.yield_factor),
                     custom_portions_json = excluded.custom_portions_json,
                     updated_at = excluded.updated_at
@@ -643,6 +795,7 @@ class FoodRepository:
                     override.carbs_g_per_100g,
                     override.fat_g_per_100g,
                     override.fiber_g_per_100g,
+                    override.sugars_g_per_100g,
                     override.yield_factor,
                     portions_json,
                     now,
@@ -726,6 +879,11 @@ class FoodRepository:
         aliases = [a for a in aliases_raw.split("|") if a]
         row_keys = row.keys()
         name_it = row["name_it"] if "name_it" in row_keys else None
+        sugars_per_100g = (
+            float(row["sugars_per_100g"])
+            if "sugars_per_100g" in row_keys and row["sugars_per_100g"] is not None
+            else None
+        )
         return FoodItem(
             food_id=row["food_id"],
             name=row["name"],
@@ -746,6 +904,7 @@ class FoodRepository:
                     if row["fiber_per_100g"] is not None
                     else None
                 ),
+                sugars_g=sugars_per_100g,
             ),
             label_standard=LabelStandard(row["label_standard"]),
             yield_factor=float(row["yield_factor"]),
@@ -759,6 +918,12 @@ class FoodRepository:
     @staticmethod
     def _row_to_override(row: aiosqlite.Row) -> PersonFoodOverride:
         custom_portions_raw = json.loads(row["custom_portions_json"] or "{}")
+        row_keys = row.keys()
+        sugars_g_per_100g = (
+            float(row["sugars_per_100g"])
+            if "sugars_per_100g" in row_keys and row["sugars_per_100g"] is not None
+            else None
+        )
         return PersonFoodOverride(
             override_id=row["override_id"],
             person_id=row["person_id"],
@@ -787,6 +952,7 @@ class FoodRepository:
                 if row["fiber_per_100g"] is not None
                 else None
             ),
+            sugars_g_per_100g=sugars_g_per_100g,
             yield_factor=(
                 float(row["yield_factor"]) if row["yield_factor"] is not None else None
             ),
@@ -848,6 +1014,11 @@ class FoodRepository:
                 override.fiber_g_per_100g
                 if override.fiber_g_per_100g is not None
                 else base_macros.fiber_g
+            ),
+            sugars_g=(
+                override.sugars_g_per_100g
+                if override.sugars_g_per_100g is not None
+                else base_macros.sugars_g
             ),
         )
         return EffectiveFood(
@@ -1047,24 +1218,67 @@ class FoodRepository:
         return result
 
     @staticmethod
-    def _prepare_candidate(candidate: EffectiveFood) -> _PreparedCandidate:
+    def _extract_content_tokens(normalized_text: str) -> tuple[str, ...]:
+        raw = normalized_text.split()
+        if not raw:
+            return ()
+        content = tuple(tok for tok in raw if tok not in _LEXICAL_STOP_WORDS)
+        return content if content else tuple(raw)
+
+    @staticmethod
+    def _is_liquid_unit_mismatch(
+        prepared: _PreparedCandidate,
+        unit: str | None,
+    ) -> bool:
+        if not unit:
+            return False
+        raw_unit = unit.strip().lower().rstrip(".")
+        canon_unit = _STRICT_LIQUID_UNIT_CANONICAL.get(raw_unit)
+        if canon_unit is None:
+            return False
+
+        candidate = prepared.food
+        if candidate.category.strip().lower() in _LIQUID_CATEGORIES:
+            return False
+
+        portion_keys = {raw_unit, canon_unit}
+        if any(
+            key in candidate.food_portions or key in candidate.person_portions
+            for key in portion_keys
+        ):
+            return False
+
+        if any(tokens & _LIQUID_NAME_HINTS for tokens in prepared.name_tokens):
+            return False
+
+        return True
+
+    @classmethod
+    def _prepare_candidate(cls, candidate: EffectiveFood) -> _PreparedCandidate:
         norm_alias = (
             normalize_text(candidate.preferred_alias)
             if candidate.preferred_alias
             else ""
         )
         norm_brand = normalize_text(candidate.brand) if candidate.brand else ""
-        names_list: list[str] = [candidate.normalized_name, *candidate.aliases]
+        names_list: list[str] = [
+            normalize_text(candidate.normalized_name),
+            *(normalize_text(a) for a in candidate.aliases),
+        ]
         if candidate.name_it:
             names_list.append(normalize_text(candidate.name_it))
         if norm_alias:
             names_list.append(norm_alias)
-        names = tuple(n for n in names_list if n)
+        names = tuple(dict.fromkeys(n for n in names_list if n))
         name_tokens = tuple(frozenset(n.split()) for n in names)
+        content_tokens = tuple(cls._extract_content_tokens(n) for n in names)
+        content_sets = tuple(frozenset(ct) for ct in content_tokens)
         return _PreparedCandidate(
             food=candidate,
             names=names,
             name_tokens=name_tokens,
+            content_tokens=content_tokens,
+            content_sets=content_sets,
             norm_brand=norm_brand,
             norm_alias=norm_alias,
         )
@@ -1079,32 +1293,82 @@ class FoodRepository:
             return True
         return norm_brand in prepared.food.normalized_name
 
-    @staticmethod
+    @classmethod
     def _prepared_lexical_score(
+        cls,
         prepared: _PreparedCandidate,
         norm_q: str,
         q_tokens: frozenset[str],
+        *,
+        q_content: tuple[str, ...] | None = None,
+        q_content_set: frozenset[str] | None = None,
     ) -> float:
         if not norm_q:
             return 0.0
-        for name in prepared.names:
+        _ = q_tokens
+        q_ct = q_content if q_content is not None else cls._extract_content_tokens(norm_q)
+        q_set = q_content_set if q_content_set is not None else frozenset(q_ct)
+        if not q_set:
+            return 0.0
+
+        q_transformers = q_set & _TRANSFORMER_NOUNS
+        best = 0.0
+        for name, raw_tokens, n_content, n_set in zip(
+            prepared.names,
+            prepared.name_tokens,
+            prepared.content_tokens,
+            prepared.content_sets,
+            strict=True,
+        ):
             if name == norm_q:
                 return 100.0
-        for name in prepared.names:
-            if name.startswith(norm_q):
-                return 65.0
-        for name in prepared.names:
-            if norm_q in name:
-                return 45.0
-        denom = max(len(q_tokens), 1)
-        best_overlap = 0.0
-        for n_tokens in prepared.name_tokens:
-            if not n_tokens:
+            if n_content == q_ct:
+                if 95.0 > best:
+                    best = 95.0
                 continue
-            overlap = len(q_tokens & n_tokens) / denom
-            if overlap > best_overlap:
-                best_overlap = overlap
-        return best_overlap * 40.0
+
+            inter = len(q_set & n_set)
+            if inter == 0:
+                if name.startswith(norm_q):
+                    raw = 18.0
+                elif norm_q in name:
+                    raw = 12.0
+                else:
+                    raw = 0.0
+                if raw > best:
+                    best = raw
+                continue
+
+            recall = inter / len(q_set)
+            precision = inter / len(n_set)
+            f1 = (2.0 * precision * recall) / (precision + recall)
+            jaccard = inter / len(q_set | n_set)
+            base = 55.0 * f1 + 15.0 * jaccard
+            if name.startswith(norm_q + " "):
+                base += 10.0
+
+            if recall < 0.5:
+                base *= recall
+
+            extra_transformers = (n_set & _TRANSFORMER_NOUNS) - q_transformers
+            if n_content[0] in extra_transformers:
+                raw = base * 0.15
+            elif extra_transformers:
+                raw = base * 0.20
+            elif len(q_ct) == 1 and n_content[0] not in q_set:
+                if raw_tokens & _ITALIAN_MODIFIER_PREPS:
+                    raw = base * 0.30
+                elif n_content[-1] not in q_set:
+                    raw = base * 0.55
+                else:
+                    raw = base
+            else:
+                raw = base
+
+            if raw > best:
+                best = raw
+
+        return best
 
     @classmethod
     def _score_prepared(
@@ -1116,6 +1380,7 @@ class FoodRepository:
         preferred_state: PreparationState | None = None,
         *,
         lexical_override: float | None = None,
+        unit: str | None = None,
     ) -> float:
         score = (
             lexical_override
@@ -1137,6 +1402,8 @@ class FoodRepository:
                 preferred_state,
             } == {PreparationState.RAW, PreparationState.COOKED}:
                 score -= 12.0
+        if cls._is_liquid_unit_mismatch(prepared, unit):
+            score -= 20.0
         return score
 
     @classmethod
@@ -1156,6 +1423,8 @@ class FoodRepository:
         norm_q: str,
         norm_brand: str,
         preferred_state: PreparationState | None = None,
+        *,
+        unit: str | None = None,
     ) -> float:
         return cls._score_prepared(
             cls._prepare_candidate(candidate),
@@ -1163,4 +1432,5 @@ class FoodRepository:
             frozenset(norm_q.split()),
             norm_brand,
             preferred_state=preferred_state,
+            unit=unit,
         )

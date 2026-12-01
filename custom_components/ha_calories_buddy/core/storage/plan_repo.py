@@ -29,14 +29,14 @@ _INSERT_PLAN_ITEM_SQL = """
     INSERT INTO meal_plan_items (
         plan_item_id, plan_day_id, meal_slot, title,
         recipe_json, ingredients_json, kcal, protein,
-        carbs, fat, fiber, prep_minutes, macro_fit_warning, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        carbs, fat, fiber, sugars, prep_minutes, macro_fit_warning, status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 _UPDATE_PLAN_ITEM_SQL = """
     UPDATE meal_plan_items
     SET meal_slot = ?, title = ?, recipe_json = ?, ingredients_json = ?,
-        kcal = ?, protein = ?, carbs = ?, fat = ?, fiber = ?,
+        kcal = ?, protein = ?, carbs = ?, fat = ?, fiber = ?, sugars = ?,
         prep_minutes = ?, macro_fit_warning = ?, status = ?
     WHERE plan_item_id = ?
 """
@@ -91,6 +91,7 @@ class MealPlanRepository:
                 item.macros.carbs_g,
                 item.macros.fat_g,
                 item.macros.fiber_g,
+                item.macros.sugars_g,
                 item.prep_minutes,
                 int(item.macro_fit_warning),
                 item.status.value,
@@ -188,7 +189,7 @@ class MealPlanRepository:
             item_cols = (
                 "mpi.plan_item_id, mpi.plan_day_id, mpi.meal_slot, mpi.title, "
                 "'{}' AS recipe_json, mpi.ingredients_json, "
-                "mpi.kcal, mpi.protein, mpi.carbs, mpi.fat, mpi.fiber, "
+                "mpi.kcal, mpi.protein, mpi.carbs, mpi.fat, mpi.fiber, mpi.sugars, "
                 "mpi.prep_minutes, mpi.macro_fit_warning, mpi.status"
             )
 
@@ -372,6 +373,7 @@ class MealPlanRepository:
             item.macros.carbs_g,
             item.macros.fat_g,
             item.macros.fiber_g,
+            item.macros.sugars_g,
             item.prep_minutes,
             int(item.macro_fit_warning),
             item.status.value,
@@ -453,6 +455,11 @@ class MealPlanRepository:
             if "fiber" in keys and row["fiber"] is not None
             else None
         )
+        sugars_val = (
+            float(row["sugars"])
+            if "sugars" in keys and row["sugars"] is not None
+            else None
+        )
         prep_val = (
             int(row["prep_minutes"])
             if "prep_minutes" in keys and row["prep_minutes"] is not None
@@ -471,6 +478,7 @@ class MealPlanRepository:
                 carbs_g=float(row["carbs"]),
                 fat_g=float(row["fat"]),
                 fiber_g=fiber_val,
+                sugars_g=sugars_val,
             ),
             prep_minutes=prep_val,
             macro_fit_warning=macro_warn,

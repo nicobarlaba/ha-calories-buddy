@@ -8,12 +8,18 @@ from pathlib import Path
 
 import pytest
 
+from custom_components.ha_calories_buddy.core.i18n import (
+    WARNING_TO_KEY,
+    format_message,
+)
 from custom_components.ha_calories_buddy.core.models import (
     BiometricSnapshot,
     ConfidenceLevel,
+    ExpectedVsActualSummary,
     FoodItem,
     FoodPortion,
     FoodSource,
+    HomemadeRecipe,
     LabelStandard,
     Macros,
     MealLog,
@@ -25,10 +31,23 @@ from custom_components.ha_calories_buddy.core.models import (
     PersonFoodOverride,
     PersonProfile,
     PlanItemStatus,
+    PlannedIngredient,
     PreferenceScope,
     PreferenceStance,
     PreparationState,
+    RecipeIngredient,
+    TrendPoint,
+    TrendsSummary,
     WarningCode,
+)
+from custom_components.ha_calories_buddy.core.nutrition.atwater import check_atwater
+from custom_components.ha_calories_buddy.core.nutrition.calculator import (
+    compute_macros_for_grams,
+    sum_macros,
+)
+from custom_components.ha_calories_buddy.core.nutrition.yield_factors import (
+    READY_TO_EAT_CATEGORIES,
+    resolve_preparation_state,
 )
 from custom_components.ha_calories_buddy.core.storage import plan_repo as plan_repo_mod
 from custom_components.ha_calories_buddy.core.storage import seeder
@@ -38,12 +57,19 @@ from custom_components.ha_calories_buddy.core.storage.database import (
     _split_sql_statements,
 )
 from custom_components.ha_calories_buddy.core.storage.food_repo import FoodRepository
-from custom_components.ha_calories_buddy.core.storage.meal_repo import MealRepository
+from custom_components.ha_calories_buddy.core.storage.meal_repo import (
+    MealRepository,
+    compute_daily_totals_from_meals,
+)
 from custom_components.ha_calories_buddy.core.storage.plan_repo import MealPlanRepository
 from custom_components.ha_calories_buddy.core.storage.preference_repo import (
     PreferenceRepository,
 )
 from custom_components.ha_calories_buddy.core.storage.profile_repo import ProfileRepository
+from custom_components.ha_calories_buddy.core.storage.recipe_repo import (
+    RecipeRepository,
+    compute_recipe_breakdown,
+)
 from custom_components.ha_calories_buddy.core.storage.seeder import (
     normalize_text,
     seed_database_if_empty,
@@ -1254,3 +1280,800 @@ async def test_plan_repo_macro_fit_warning_column_and_batch_ops(
     assert rebalanced_day.target_macros.kcal == pytest.approx(1950.0)
     assert rebalanced_day.target_macros.fiber_g == pytest.approx(28.0)
     assert rebalanced_day.items[0].macros.kcal == pytest.approx(600.0)
+
+
+async def test_migration_006_upgrade_and_idempotency(tmp_path: Path) -> None:
+    """Verify Migration 006 upgrades a pre-006 DB, preserves NULLs, and reruns idempotently."""
+    upgrade_path = tmp_path / "upgrade_006.db"
+    raw_conn = sqlite3.connect(upgrade_path)
+    try:
+        raw_conn.execute(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+        )
+        raw_conn.execute(
+            "CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        for ver in (1, 2, 3, 4, 5):
+            mig_path = next(MIGRATIONS_DIR.glob(f"{ver:03d}_*.sql"))
+            for stmt in _split_sql_statements(mig_path.read_text(encoding="utf-8")):
+                raw_conn.execute(stmt)
+            raw_conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?, '2026-01-01T00:00:00Z')",
+                (ver,),
+            )
+
+        raw_conn.execute(
+            """
+            INSERT INTO persons (
+                person_id, config_entry_id, display_name, language, profile_json, created_at
+            ) VALUES ('p1', 'ce1', 'Legacy User', 'en', '{}', '2026-01-01T00:00:00Z')
+            """
+        )
+        raw_conn.execute(
+            """
+            INSERT INTO global_foods (
+                food_id, name, normalized_name, aliases_text, category,
+                preparation_state, kcal_per_100g, protein_per_100g,
+                carbs_per_100g, fat_per_100g, fiber_per_100g, label_standard,
+                yield_factor, source, verified, atwater_warning, updated_at
+            ) VALUES (
+                'gf_legacy', 'Legacy Oats', 'legacy oats', '', 'oats',
+                'raw', 370, 13, 60, 7, 10, 'eu', 2.8, 'manual', 1, 0, '2026-01-01T00:00:00Z'
+            )
+            """
+        )
+        raw_conn.execute(
+            """
+            INSERT INTO person_food_overrides (
+                override_id, person_id, food_id, kcal_per_100g,
+                custom_portions_json, updated_at
+            ) VALUES ('ovr_leg', 'p1', 'gf_legacy', 375, '{}', '2026-01-01T00:00:00Z')
+            """
+        )
+        raw_conn.execute(
+            """
+            INSERT INTO meal_logs (
+                log_id, person_id, log_date, meal_slot, logged_at, status,
+                source_channel, total_kcal, total_protein, total_carbs, total_fat, total_fiber
+            ) VALUES (
+                'ml_leg', 'p1', '2026-11-20', 'Breakfast', '2026-11-20T08:00:00Z',
+                'confirmed', 'manual', 370, 13, 60, 7, 10
+            )
+            """
+        )
+        raw_conn.execute(
+            """
+            INSERT INTO meal_log_items (
+                item_id, log_id, food_id, display_name, input_quantity,
+                input_unit, input_state, resolved_grams_ref,
+                kcal, protein, carbs, fat, fiber
+            ) VALUES (
+                'mli_leg', 'ml_leg', 'gf_legacy', 'Legacy Oats', 100,
+                'g', 'raw', 100, 370, 13, 60, 7, 10
+            )
+            """
+        )
+        raw_conn.execute(
+            """
+            INSERT INTO meal_plans (plan_id, person_id, start_date, end_date, status, created_at)
+            VALUES ('pl_leg', 'p1', '2026-11-20', '2026-11-20', 'active', '2026-11-20T00:00:00Z')
+            """
+        )
+        raw_conn.execute(
+            """
+            INSERT INTO meal_plan_days (
+                plan_day_id, plan_id, plan_date, target_kcal, target_protein, target_carbs, target_fat
+            ) VALUES ('pd_leg', 'pl_leg', '2026-11-20', 2000, 150, 200, 60)
+            """
+        )
+        raw_conn.execute(
+            """
+            INSERT INTO meal_plan_items (
+                plan_item_id, plan_day_id, meal_slot, title, recipe_json, ingredients_json,
+                kcal, protein, carbs, fat, fiber, prep_minutes, macro_fit_warning, status
+            ) VALUES (
+                'pi_leg', 'pd_leg', 'Breakfast', 'Legacy Porridge', '{}', '[]',
+                370, 13, 60, 7, 10, 10, 0, 'planned'
+            )
+            """
+        )
+        raw_conn.execute(
+            """
+            INSERT INTO recipes (
+                recipe_id, food_id, name, normalized_name, category, servings, serving_unit,
+                raw_total_grams, effective_weight_g, allow_in_planner, notes,
+                created_by_person_id, created_at, updated_at
+            ) VALUES (
+                'rec_leg', 'gf_legacy', 'Legacy Mix', 'legacy mix', 'oats', 2, 'serving',
+                200, 200, 0, '', 'p1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'
+            )
+            """
+        )
+        raw_conn.execute(
+            """
+            INSERT INTO recipe_ingredients (
+                ingredient_id, recipe_id, sort_order, food_id, display_name,
+                input_quantity, input_unit, input_state, grams,
+                kcal, protein, carbs, fat, fiber
+            ) VALUES (
+                'ri_leg', 'rec_leg', 0, 'gf_legacy', 'Legacy Oats',
+                200, 'g', 'raw', 200, 740, 26, 120, 14, 20
+            )
+            """
+        )
+        raw_conn.commit()
+    finally:
+        raw_conn.close()
+
+    upgraded_db = Database(upgrade_path)
+    await upgraded_db.initialize()
+    try:
+        v6 = await upgraded_db.fetch_one(
+            "SELECT version FROM schema_migrations WHERE version = 6"
+        )
+        assert v6 is not None
+
+        expected_columns = {
+            "global_foods": "sugars_per_100g",
+            "person_food_overrides": "sugars_per_100g",
+            "meal_logs": "total_sugars",
+            "meal_log_items": "sugars",
+            "meal_plan_items": "sugars",
+            "recipe_ingredients": "sugars",
+        }
+        for table, col in expected_columns.items():
+            cols = {
+                str(row["name"])
+                for row in await upgraded_db.fetch_all(f"PRAGMA table_info({table})")
+            }
+            assert col in cols, f"Missing column {table}.{col}"
+
+        # Legacy rows preserve NULL sugars_g rather than coercing to 0.0
+        food_repo = FoodRepository(upgraded_db)
+        meal_repo = MealRepository(upgraded_db)
+        plan_repo = MealPlanRepository(upgraded_db)
+        recipe_repo = RecipeRepository(upgraded_db)
+
+        leg_food = await food_repo.get_by_id("gf_legacy")
+        assert leg_food is not None and leg_food.macros_per_100g.sugars_g is None
+        leg_ovr = await food_repo.get_override("p1", "gf_legacy")
+        assert leg_ovr is not None and leg_ovr.sugars_g_per_100g is None
+        leg_meal = await meal_repo.get_meal_log("ml_leg")
+        assert leg_meal is not None and leg_meal.total_macros.sugars_g is None
+        assert leg_meal.items[0].macros.sugars_g is None
+        leg_range = await meal_repo.get_daily_macros_range(
+            "p1", date(2026, 11, 20), date(2026, 11, 20)
+        )
+        assert leg_range[date(2026, 11, 20)].sugars_g is None
+        leg_plan = await plan_repo.get_plan_items_for_range(
+            "p1", date(2026, 11, 20), date(2026, 11, 20), include_recipe_json=False
+        )
+        assert len(leg_plan) == 1 and leg_plan[0][1].macros.sugars_g is None
+        leg_rec = await recipe_repo.get_recipe("rec_leg")
+        assert leg_rec is not None
+        assert leg_rec.total_macros.sugars_g is None
+        assert leg_rec.macros_per_100g.sugars_g is None
+        assert leg_rec.macros_per_serving.sugars_g is None
+
+        # Simulate re-running Migration 006 (must be idempotent via _ALTER_ADD_COL_RE)
+        await upgraded_db.execute("DELETE FROM schema_migrations WHERE version = 6")
+    finally:
+        await upgraded_db.close()
+
+    reopened_db = Database(upgrade_path)
+    await reopened_db.initialize()
+    try:
+        v6_again = await reopened_db.fetch_one(
+            "SELECT version FROM schema_migrations WHERE version = 6"
+        )
+        assert v6_again is not None
+    finally:
+        await reopened_db.close()
+
+
+async def test_wave3_sugars_roundtrip_across_repos_and_core_math(db: Database) -> None:
+    """Verify sugars_g math, Atwater, i18n, yield factors, and CRUD round-trips across all 4 repos."""
+    # 1. Core nutrition math, Atwater, yield factors, i18n, and Wave 3 models
+    macros_no_sugars = Macros(kcal=380.0, protein_g=10.0, carbs_g=60.0, fat_g=10.0, fiber_g=5.0)
+    macros_with_sugars = Macros(
+        kcal=380.0, protein_g=10.0, carbs_g=60.0, fat_g=10.0, fiber_g=5.0, sugars_g=25.0
+    )
+    atw_none = check_atwater(macros_no_sugars)
+    atw_sugars = check_atwater(macros_with_sugars)
+    assert atw_sugars.expected_kcal == atw_none.expected_kcal == pytest.approx(380.0)
+    assert atw_sugars.warning is False
+
+    # Sugars > available carbs + 1.0g flags warning (EU, US, and zero-kcal edge cases)
+    assert check_atwater(
+        Macros(kcal=40.0, protein_g=0.0, carbs_g=10.0, fat_g=0.0, sugars_g=10.9)
+    ).warning is False
+    assert check_atwater(
+        Macros(kcal=40.0, protein_g=0.0, carbs_g=10.0, fat_g=0.0, sugars_g=11.5)
+    ).warning is True
+    assert check_atwater(
+        Macros(kcal=40.0, protein_g=0.0, carbs_g=15.0, fat_g=0.0, fiber_g=10.0, sugars_g=6.5),
+        label_standard=LabelStandard.US,
+    ).warning is True
+    assert check_atwater(
+        Macros(kcal=0.0, protein_g=0.0, carbs_g=0.0, fat_g=0.0, sugars_g=3.0)
+    ).warning is True
+
+    scaled = compute_macros_for_grams(macros_with_sugars, 50.0)
+    assert scaled.sugars_g == pytest.approx(12.5)
+    assert compute_macros_for_grams(macros_no_sugars, 50.0).sugars_g is None
+    assert sum_macros([macros_no_sugars, macros_no_sugars]).sugars_g is None
+    assert sum_macros([macros_no_sugars, scaled]).sugars_g == pytest.approx(12.5)
+    zero_tracked = Macros(kcal=100.0, protein_g=20.0, carbs_g=0.0, fat_g=2.0, sugars_g=0.0)
+    assert sum_macros([zero_tracked]).sugars_g == 0.0
+
+    assert {"pizza", "prepared_meal", "bakery"} <= READY_TO_EAT_CATEGORIES
+    state, ambiguous = resolve_preparation_state(
+        "pizza", 330.0, PreparationState.UNSPECIFIED, PreparationState.RAW
+    )
+    assert state == PreparationState.READY_TO_EAT
+    assert ambiguous is False
+
+    assert WARNING_TO_KEY[WarningCode.ESTIMATED_PORTION] == "warn_estimated_portion"
+    assert "Pizza" in format_message("en", "warn_estimated_portion", items="Pizza")
+    assert "Pizza" in format_message("it", "warn_estimated_portion", items="Pizza")
+    assert "45" in format_message("en", "rebalance_budget_reached", kcal=45)
+    assert "45" in format_message("it", "rebalance_budget_reached", kcal=45)
+
+    ing_model = PlannedIngredient(
+        name="Pasta",
+        grams=80.0,
+        base_grams=100.0,
+        macros=Macros(kcal=280.0, protein_g=10.0, carbs_g=56.0, fat_g=1.2, sugars_g=2.4),
+    )
+    assert ing_model.base_grams == 100.0
+    tp = TrendPoint(point_date=date(2026, 11, 25), sugars_g=18.2)
+    assert tp.sugars_g == 18.2
+    summary = TrendsSummary(
+        person_id="p_s",
+        days=7,
+        start_date=date(2026, 11, 19),
+        end_date=date(2026, 11, 25),
+        points=[tp],
+        expected_vs_actual=ExpectedVsActualSummary(expected_weekly_rate_kg=0.0),
+        logged_days=1,
+        total_days=7,
+        logging_adherence_pct=14.3,
+        avg_kcal=2000.0,
+        avg_target_kcal=2000.0,
+        kcal_adherence_pct=100.0,
+        avg_protein_g=150.0,
+        avg_carbs_g=200.0,
+        avg_fat_g=60.0,
+        avg_fiber_g=25.0,
+        target_protein_g=150.0,
+        target_carbs_g=200.0,
+        target_fat_g=60.0,
+        target_fiber_g=25.0,
+        engine_used="static",
+    )
+    assert summary.reference_weight_kg is None
+    assert summary.avg_sugars_g is None
+    assert summary.avg_protein_g_per_kg is None
+    assert summary.avg_sugars_g_per_kg is None
+
+    # 2. FoodRepository sugars + COALESCE override merge + expanded "other" category group
+    profile_repo = ProfileRepository(db)
+    food_repo = FoodRepository(db)
+    meal_repo = MealRepository(db)
+    plan_repo = MealPlanRepository(db)
+    recipe_repo = RecipeRepository(db)
+
+    await profile_repo.upsert_person(
+        PersonProfile(person_id="p_s", config_entry_id="ce_s", display_name="Sugar Tester")
+    )
+
+    yogurt = FoodItem(
+        food_id="f_yogurt",
+        name="Greek Yogurt",
+        normalized_name=normalize_text("Greek Yogurt"),
+        category="dairy",
+        macros_per_100g=Macros(
+            kcal=95.0, protein_g=9.0, carbs_g=5.0, fat_g=4.0, fiber_g=0.0, sugars_g=4.2
+        ),
+        verified=True,
+    )
+    pizza = FoodItem(
+        food_id="f_pizza",
+        name="Pizza Margherita",
+        normalized_name=normalize_text("Pizza Margherita"),
+        category="pizza",
+        macros_per_100g=Macros(
+            kcal=250.0, protein_g=11.0, carbs_g=33.0, fat_g=8.0, fiber_g=2.0, sugars_g=3.5
+        ),
+        verified=True,
+    )
+    await food_repo.upsert_global_foods_batch([yogurt, pizza])
+
+    fetched_yogurt = await food_repo.get_by_id("f_yogurt")
+    assert fetched_yogurt is not None
+    assert fetched_yogurt.macros_per_100g.sugars_g == pytest.approx(4.2)
+
+    other_items, other_total = await food_repo.list_foods_paginated(category="other")
+    assert other_total == 1
+    assert other_items[0].food_id == "f_pizza"
+
+    await food_repo.upsert_person_override(
+        PersonFoodOverride(
+            override_id="ovr_yog",
+            person_id="p_s",
+            food_id="f_yogurt",
+            sugars_g_per_100g=3.1,
+        )
+    )
+    # Second partial override with sugars_g_per_100g=None preserves 3.1 via SQL COALESCE
+    await food_repo.upsert_person_override(
+        PersonFoodOverride(
+            override_id="ovr_yog_2",
+            person_id="p_s",
+            food_id="f_yogurt",
+            preferred_alias="My Low Sugar Yogurt",
+            sugars_g_per_100g=None,
+        )
+    )
+    eff_yogurt = await food_repo.get_effective_food("f_yogurt", person_id="p_s")
+    assert eff_yogurt is not None
+    assert eff_yogurt.preferred_alias == "My Low Sugar Yogurt"
+    assert eff_yogurt.macros_per_100g.sugars_g == pytest.approx(3.1)
+
+    # 3. MealRepository CRUD, totals parity, and get_daily_macros_range NULL vs 0.0 semantics
+    d1, d2, d3 = date(2026, 11, 21), date(2026, 11, 22), date(2026, 11, 23)
+
+    # Day 1: legacy untracked meal (sugars_g=None)
+    await meal_repo.create_meal_log(
+        MealLog(
+            log_id="log_d1",
+            person_id="p_s",
+            log_date=d1,
+            meal_slot="Lunch",
+            status=MealStatus.CONFIRMED,
+            total_macros=Macros(kcal=500.0, protein_g=40.0, carbs_g=50.0, fat_g=15.0),
+            items=[
+                MealLogItem(
+                    item_id="i_d1",
+                    log_id="log_d1",
+                    display_name="Legacy Dish",
+                    input_quantity=200.0,
+                    input_unit="g",
+                    input_state=PreparationState.READY_TO_EAT,
+                    resolved_grams_ref=200.0,
+                    macros=Macros(kcal=500.0, protein_g=40.0, carbs_g=50.0, fat_g=15.0),
+                )
+            ],
+        )
+    )
+    # Day 2: explicitly tracked 0.0g sugars
+    await meal_repo.create_meal_log(
+        MealLog(
+            log_id="log_d2",
+            person_id="p_s",
+            log_date=d2,
+            meal_slot="Lunch",
+            status=MealStatus.CONFIRMED,
+            total_macros=Macros(
+                kcal=300.0, protein_g=50.0, carbs_g=0.0, fat_g=10.0, sugars_g=0.0
+            ),
+            items=[
+                MealLogItem(
+                    item_id="i_d2",
+                    log_id="log_d2",
+                    display_name="Grilled Chicken",
+                    input_quantity=200.0,
+                    input_unit="g",
+                    input_state=PreparationState.COOKED,
+                    resolved_grams_ref=200.0,
+                    macros=Macros(
+                        kcal=300.0, protein_g=50.0, carbs_g=0.0, fat_g=10.0, sugars_g=0.0
+                    ),
+                )
+            ],
+        )
+    )
+    # Day 3: mixed meal + add/update/delete item recalculation
+    await meal_repo.create_meal_log(
+        MealLog(
+            log_id="log_d3_a",
+            person_id="p_s",
+            log_date=d3,
+            meal_slot="Breakfast",
+            status=MealStatus.CONFIRMED,
+            total_macros=Macros(kcal=200.0, protein_g=10.0, carbs_g=20.0, fat_g=8.0),
+            items=[
+                MealLogItem(
+                    item_id="i_d3_a",
+                    log_id="log_d3_a",
+                    display_name="Untracked Toast",
+                    input_quantity=50.0,
+                    input_unit="g",
+                    input_state=PreparationState.READY_TO_EAT,
+                    resolved_grams_ref=50.0,
+                    macros=Macros(kcal=200.0, protein_g=10.0, carbs_g=20.0, fat_g=8.0),
+                )
+            ],
+        )
+    )
+    await meal_repo.create_meal_log(
+        MealLog(
+            log_id="log_d3_b",
+            person_id="p_s",
+            log_date=d3,
+            meal_slot="Breakfast",
+            status=MealStatus.CONFIRMED,
+            total_macros=Macros(
+                kcal=150.0, protein_g=15.0, carbs_g=8.0, fat_g=6.0, sugars_g=6.2
+            ),
+            items=[
+                MealLogItem(
+                    item_id="i_d3_b1",
+                    log_id="log_d3_b",
+                    food_id="f_yogurt",
+                    display_name="Greek Yogurt",
+                    input_quantity=150.0,
+                    input_unit="g",
+                    input_state=PreparationState.READY_TO_EAT,
+                    resolved_grams_ref=150.0,
+                    macros=Macros(
+                        kcal=150.0, protein_g=15.0, carbs_g=8.0, fat_g=6.0, sugars_g=6.2
+                    ),
+                )
+            ],
+        )
+    )
+    added = await meal_repo.add_meal_item(
+        "p_s",
+        "log_d3_b",
+        MealLogItem(
+            item_id="i_d3_b2",
+            log_id="log_d3_b",
+            display_name="Honey",
+            input_quantity=10.0,
+            input_unit="g",
+            input_state=PreparationState.READY_TO_EAT,
+            resolved_grams_ref=10.0,
+            macros=Macros(kcal=32.0, protein_g=0.0, carbs_g=8.2, fat_g=0.0, sugars_g=8.1),
+        ),
+    )
+    assert added is not None
+    assert added.total_macros.sugars_g == pytest.approx(14.3)
+
+    updated_meal = await meal_repo.update_meal_item(
+        "p_s",
+        "log_d3_b",
+        "i_d3_b2",
+        input_quantity=5.0,
+        input_unit="g",
+        input_state=PreparationState.READY_TO_EAT,
+        resolved_grams_ref=5.0,
+        macros=Macros(kcal=16.0, protein_g=0.0, carbs_g=4.1, fat_g=0.0, sugars_g=4.0),
+    )
+    assert updated_meal is not None
+    assert updated_meal.total_macros.sugars_g == pytest.approx(10.2)
+
+    totals_sql = await meal_repo.get_daily_totals("p_s", d3)
+    d3_meals = await meal_repo.list_meals_for_date("p_s", d3)
+    totals_mem = compute_daily_totals_from_meals(d3_meals, d3)
+    assert totals_sql.consumed.sugars_g == pytest.approx(10.2)
+    assert totals_sql.by_slot["Breakfast"].sugars_g == pytest.approx(10.2)
+    assert totals_mem == totals_sql
+
+    range_macros = await meal_repo.get_daily_macros_range("p_s", d1, d3)
+    assert range_macros[d1].sugars_g is None
+    assert range_macros[d2].sugars_g is not None
+    assert range_macros[d2].sugars_g == 0.0
+    assert range_macros[d3].sugars_g == pytest.approx(10.2)
+
+    # Deleting the only item on log_d2 soft-deletes and resets total_sugars to NULL
+    emptied = await meal_repo.delete_meal_item("p_s", "log_d2", "i_d2")
+    assert emptied is not None
+    assert emptied.status == MealStatus.DELETED
+    assert emptied.total_macros.sugars_g is None
+
+    # 4. MealPlanRepository round-trip (both include_recipe_json=True and False)
+    plan = MealPlan(
+        plan_id="plan_sugars",
+        person_id="p_s",
+        start_date=d3,
+        end_date=d3,
+        days=[
+            MealPlanDay(
+                plan_day_id="pd_s",
+                plan_id="plan_sugars",
+                plan_date=d3,
+                target_macros=Macros(kcal=2000.0, protein_g=150.0, carbs_g=200.0, fat_g=60.0),
+                items=[
+                    MealPlanItem(
+                        plan_item_id="pi_s1",
+                        plan_day_id="pd_s",
+                        meal_slot="Lunch",
+                        title="Pizza Margherita",
+                        recipe_json='{"steps": ["Bake"]}',
+                        macros=Macros(
+                            kcal=750.0,
+                            protein_g=33.0,
+                            carbs_g=99.0,
+                            fat_g=24.0,
+                            fiber_g=6.0,
+                            sugars_g=10.5,
+                        ),
+                    ),
+                    MealPlanItem(
+                        plan_item_id="pi_s2",
+                        plan_day_id="pd_s",
+                        meal_slot="Dinner",
+                        title="Untracked Stew",
+                        macros=Macros(kcal=600.0, protein_g=40.0, carbs_g=50.0, fat_g=20.0),
+                    ),
+                ],
+            )
+        ],
+    )
+    await plan_repo.save_plan(plan)
+
+    light_items = await plan_repo.get_plan_items_for_range(
+        "p_s", d3, d3, include_recipe_json=False
+    )
+    full_items = await plan_repo.get_plan_items_for_range(
+        "p_s", d3, d3, include_recipe_json=True
+    )
+    assert light_items[0][1].macros.sugars_g == pytest.approx(10.5)
+    assert light_items[1][1].macros.sugars_g is None
+    assert full_items[0][1].macros.sugars_g == pytest.approx(10.5)
+
+    updated_pi = light_items[0][1].model_copy(
+        update={
+            "macros": light_items[0][1].macros.model_copy(update={"sugars_g": 8.8})
+        }
+    )
+    await plan_repo.replace_plan_item(updated_pi)
+    refetched_pair = await plan_repo.get_plan_item("p_s", "pi_s1")
+    assert refetched_pair is not None
+    assert refetched_pair[1].macros.sugars_g == pytest.approx(8.8)
+
+    # 5. RecipeRepository sugars persistence & breakdown
+    recipe_food = FoodItem(
+        food_id="f_rec_bowl",
+        name="Yogurt Pizza Bowl",
+        normalized_name=normalize_text("Yogurt Pizza Bowl"),
+        category="prepared_meal",
+        macros_per_100g=Macros(kcal=175.0, protein_g=10.0, carbs_g=19.0, fat_g=6.0, sugars_g=3.9),
+        source=FoodSource.RECIPE,
+    )
+    await food_repo.upsert_global_food(recipe_food)
+
+    ings = [
+        RecipeIngredient(
+            ingredient_id="ri_1",
+            recipe_id="rec_s1",
+            sort_order=0,
+            food_id="f_yogurt",
+            display_name="Greek Yogurt",
+            input_quantity=200.0,
+            input_unit="g",
+            grams=200.0,
+            macros=Macros(kcal=190.0, protein_g=18.0, carbs_g=10.0, fat_g=8.0, sugars_g=8.4),
+        ),
+        RecipeIngredient(
+            ingredient_id="ri_2",
+            recipe_id="rec_s1",
+            sort_order=1,
+            food_id="f_pizza",
+            display_name="Pizza Margherita",
+            input_quantity=200.0,
+            input_unit="g",
+            grams=200.0,
+            macros=Macros(kcal=500.0, protein_g=22.0, carbs_g=66.0, fat_g=16.0, sugars_g=7.0),
+        ),
+    ]
+    tot = sum_macros([i.macros for i in ings])
+    g_srv, per_100, per_srv = compute_recipe_breakdown(tot, 400.0, 2.0)
+    saved_recipe = await recipe_repo.save_recipe(
+        HomemadeRecipe(
+            recipe_id="rec_s1",
+            food_id="f_rec_bowl",
+            name="Yogurt Pizza Bowl",
+            normalized_name=normalize_text("Yogurt Pizza Bowl"),
+            category="prepared_meal",
+            servings=2.0,
+            raw_total_grams=400.0,
+            effective_weight_g=400.0,
+            grams_per_serving=g_srv,
+            total_macros=tot,
+            macros_per_100g=per_100,
+            macros_per_serving=per_srv,
+            ingredients=ings,
+        )
+    )
+    assert saved_recipe.total_macros.sugars_g == pytest.approx(15.4)
+    assert saved_recipe.macros_per_100g.sugars_g == pytest.approx(3.9)
+    assert saved_recipe.macros_per_serving.sugars_g == pytest.approx(7.7)
+    assert [i.macros.sugars_g for i in saved_recipe.ingredients] == [8.4, 7.0]
+
+
+async def test_food_repo_lexical_matching_regressions(db: Database) -> None:
+    """Verify Feature #6 lexical scorer rejects false matches on a minimal isolated DB."""
+    # Deliberately minimal DB without seed_beer_lager so this regression stays green post-3A.2-B
+    profile_repo = ProfileRepository(db)
+    food_repo = FoodRepository(db)
+    await profile_repo.upsert_person(
+        PersonProfile(person_id="p_lex", config_entry_id="ce_lex", display_name="Lexical")
+    )
+
+    fixture_foods = [
+        FoodItem(
+            food_id="lex_yeast",
+            name="Fresh Baker's Yeast",
+            name_it="Lievito di Birra Fresco",
+            normalized_name=normalize_text("Fresh Baker's Yeast"),
+            aliases=["lievito di birra fresco", "lievito di birra", "bakers yeast", "yeast"],
+            category="other",
+            macros_per_100g=Macros(kcal=105, protein_g=8.4, carbs_g=18.1, fat_g=1.9),
+            verified=True,
+        ),
+        FoodItem(
+            food_id="lex_vinegar",
+            name="Wine Vinegar",
+            name_it="Aceto di Vino",
+            normalized_name=normalize_text("Wine Vinegar"),
+            aliases=["aceto di vino", "wine vinegar", "aceto"],
+            category="other",
+            macros_per_100g=Macros(kcal=19, protein_g=0.0, carbs_g=0.3, fat_g=0.0),
+            verified=True,
+        ),
+        FoodItem(
+            food_id="lex_milk_choc",
+            name="Milk Chocolate",
+            name_it="Cioccolato al Latte",
+            normalized_name=normalize_text("Milk Chocolate"),
+            aliases=["cioccolato al latte", "milk chocolate"],
+            category="snack",
+            macros_per_100g=Macros(kcal=535, protein_g=7.6, carbs_g=59.4, fat_g=29.7),
+            verified=True,
+        ),
+        FoodItem(
+            food_id="lex_mozzarella",
+            name="Mozzarella",
+            name_it="Mozzarella",
+            normalized_name=normalize_text("Mozzarella"),
+            aliases=["mozzarella", "fior di latte"],
+            category="dairy",
+            macros_per_100g=Macros(kcal=253, protein_g=18.7, carbs_g=0.7, fat_g=19.5),
+            verified=True,
+        ),
+        FoodItem(
+            food_id="lex_beef_steak",
+            name="Beef Steak / Sirloin (Raw)",
+            name_it="Tagliata di Manzo (Crudo)",
+            normalized_name=normalize_text("Beef Steak / Sirloin (Raw)"),
+            aliases=["beef steak", "sirloin", "bistecca"],
+            category="red_meat",
+            preparation_state=PreparationState.RAW,
+            macros_per_100g=Macros(kcal=135, protein_g=21.5, carbs_g=0.0, fat_g=5.0),
+            verified=True,
+        ),
+        FoodItem(
+            food_id="lex_olive_oil",
+            name="Extra Virgin Olive Oil",
+            name_it="Olio Extravergine di Oliva",
+            normalized_name=normalize_text("Extra Virgin Olive Oil"),
+            aliases=["olio extravergine", "olio di oliva", "olive oil"],
+            category="oil",
+            macros_per_100g=Macros(kcal=884, protein_g=0.0, carbs_g=0.0, fat_g=100.0),
+            verified=True,
+        ),
+        FoodItem(
+            food_id="lex_rice_flour",
+            name="Rice Flour",
+            name_it="Farina di Riso",
+            normalized_name=normalize_text("Rice Flour"),
+            aliases=["farina di riso", "rice flour"],
+            category="grains",
+            macros_per_100g=Macros(kcal=366, protein_g=6.0, carbs_g=80.1, fat_g=1.4),
+            verified=True,
+        ),
+        FoodItem(
+            food_id="lex_basmati",
+            name="Basmati Rice (Raw)",
+            name_it="Riso Basmati (Crudo)",
+            normalized_name=normalize_text("Basmati Rice (Raw)"),
+            aliases=["riso basmati", "basmati rice"],
+            category="rice",
+            preparation_state=PreparationState.RAW,
+            macros_per_100g=Macros(kcal=352, protein_g=8.5, carbs_g=77.7, fat_g=0.5),
+            verified=True,
+        ),
+        FoodItem(
+            food_id="lex_orange",
+            name="Orange",
+            name_it="Arancia",
+            normalized_name=normalize_text("Orange"),
+            aliases=["arancia", "orange"],
+            category="fruit",
+            macros_per_100g=Macros(kcal=47, protein_g=0.9, carbs_g=11.8, fat_g=0.1, sugars_g=9.4),
+            verified=True,
+        ),
+        FoodItem(
+            food_id="lex_passata",
+            name="Tomato Passata",
+            name_it="Passata di Pomodoro",
+            normalized_name=normalize_text("Tomato Passata"),
+            aliases=["passata di pomodoro", "tomato sauce"],
+            category="vegetables",
+            macros_per_100g=Macros(kcal=36, protein_g=1.4, carbs_g=6.0, fat_g=0.2, sugars_g=4.0),
+            verified=True,
+        ),
+    ]
+    await food_repo.upsert_global_foods_batch(fixture_foods)
+
+    # Transformer-noun false matches MUST be rejected
+    assert await food_repo.find_best_match("birra") is None
+    assert await food_repo.find_best_match("birra", unit="ml") is None
+    assert await food_repo.find_best_match("birra", unit="bottiglia") is None
+    assert await food_repo.find_best_match("vino") is None
+    assert await food_repo.find_best_match("wine") is None
+    assert await food_repo.find_best_match("oliva") is None
+
+    # Explicit queries naming the transformer noun MUST still match cleanly
+    yeast_hit = await food_repo.find_best_match("lievito di birra")
+    assert yeast_hit is not None and yeast_hit.food_id == "lex_yeast"
+    vinegar_hit = await food_repo.find_best_match("aceto di vino")
+    assert vinegar_hit is not None and vinegar_hit.food_id == "lex_vinegar"
+    oil_hit = await food_repo.find_best_match("olio extravergine")
+    assert oil_hit is not None and oil_hit.food_id == "lex_olive_oil"
+
+    # Italian modifier-preposition penalty prevents "latte" matching chocolate/mozzarella
+    assert await food_repo.find_best_match("latte") is None
+    choc_hit = await food_repo.find_best_match("cioccolato al latte")
+    assert choc_hit is not None and choc_hit.food_id == "lex_milk_choc"
+
+    # Recall floor (< 0.5) prevents "Wild Bison Steak" matching "Beef Steak"
+    assert await food_repo.find_best_match("Wild Bison Steak") is None
+
+    # Interactive search substring fallback still works while find_best_match rejects
+    sub_hits = await food_repo.search("smati")
+    assert any(h.food_id == "lex_basmati" for h in sub_hits)
+    assert await food_repo.find_best_match("smati") is None
+
+    # "riso" matches Basmati Rice, NOT Rice Flour (and rejects Rice Flour alone)
+    rice_hit = await food_repo.find_best_match("riso")
+    assert rice_hit is not None and rice_hit.food_id == "lex_basmati"
+    await food_repo.delete_global_food("lex_basmati")
+    assert await food_repo.find_best_match("riso") is None
+
+    # Liquid-vs-solid mismatch penalty ("ml", "bottle", "bottiglia") on solid foods
+    solid_hit = await food_repo.find_best_match("spremuta arancia", unit="g")
+    assert solid_hit is not None and solid_hit.food_id == "lex_orange"
+    assert await food_repo.find_best_match("spremuta arancia", unit="ml") is None
+    assert await food_repo.find_best_match("spremuta arancia", unit="bottle") is None
+    assert await food_repo.find_best_match("spremuta arancia", unit="bottiglia") is None
+
+    # Exact-match total score also receives -20.0 penalty for liquid-vs-solid mismatch
+    eff_orange = await food_repo.get_effective_food("lex_orange")
+    assert eff_orange is not None
+    score_solid = FoodRepository._score_candidate(eff_orange, "arancia", "")
+    score_liquid = FoodRepository._score_candidate(eff_orange, "arancia", "", unit="ml")
+    assert score_liquid == pytest.approx(score_solid - 20.0)
+
+    # Liquid categories (oil) and liquid name hints (passata) are NOT penalized
+    passata_hit = await food_repo.find_best_match("passata di pomodoro", unit="ml")
+    assert passata_hit is not None and passata_hit.food_id == "lex_passata"
+    oil_ml_hit = await food_repo.find_best_match("olio di oliva", unit="ml")
+    assert oil_ml_hit is not None and oil_ml_hit.food_id == "lex_olive_oil"
+
+    # Explicit matching portion unit exempts a food from the liquid-unit penalty
+    await food_repo.upsert_person_override(
+        PersonFoodOverride(
+            override_id="ovr_orange_bottle",
+            person_id="p_lex",
+            food_id="lex_orange",
+            custom_portions={"bottle": 330.0},
+        )
+    )
+    bottle_override_hit = await food_repo.find_best_match(
+        "spremuta arancia", person_id="p_lex", unit="bottiglia"
+    )
+    assert bottle_override_hit is not None and bottle_override_hit.food_id == "lex_orange"
+

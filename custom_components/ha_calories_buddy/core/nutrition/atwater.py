@@ -31,6 +31,8 @@ def check_atwater(
 
     - EU standard: carbohydrates represent available (net) carbs; fiber adds ~2 kcal/g.
     - US standard: carbohydrates represent total carbs including fiber; net carbs = C - Fiber.
+    - Sugars are a sub-quota of carbohydrates and are never added separately to kcal;
+      sugars exceeding available carbs by more than 1.0g flag an inconsistency warning.
     """
     fiber = macros.fiber_g or 0.0
     if label_standard == LabelStandard.US and macros.fiber_g is not None:
@@ -56,6 +58,11 @@ def check_atwater(
     else:
         threshold = max(tolerance_kcal, tolerance_pct * expected)
         warning = delta > threshold
+
+    sugars_exceed_carbs = (
+        macros.sugars_g is not None and macros.sugars_g > available_carbs + 1.0
+    )
+    warning = warning or sugars_exceed_carbs
 
     return AtwaterResult(
         expected_kcal=round(expected, 1),

@@ -18,7 +18,20 @@ CATEGORY_YIELD_FACTORS: dict[str, float] = {
 }
 
 READY_TO_EAT_CATEGORIES = frozenset(
-    {"oil", "dairy", "fruit", "bread", "nuts", "snack", "beverage", "egg", "other"}
+    {
+        "oil",
+        "dairy",
+        "fruit",
+        "bread",
+        "nuts",
+        "snack",
+        "beverage",
+        "egg",
+        "pizza",
+        "prepared_meal",
+        "bakery",
+        "other",
+    }
 )
 
 
