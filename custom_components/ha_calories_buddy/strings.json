@@ -35,36 +35,66 @@
       "person_biometrics": {
         "title": "Biometrics, Goals & TDEE Engine",
         "description": "Configure physiology parameters or switch to Manual / Nutritionist mode.",
-        "data": {
-          "sex": "Biological Sex",
-          "birth_year": "Birth Year",
-          "height_cm": "Height",
-          "initial_weight_kg": "Initial Weight",
-          "body_fat_pct": "Body Fat % (optional, enables Katch-McArdle)",
-          "target_mode": "Target Mode",
-          "goal_type": "Goal",
-          "weekly_rate_kg": "Weekly Weight Change Rate (+ gain / - loss)",
-          "target_weight_kg": "Target Weight (optional, for Trends ETA)",
-          "target_body_fat_pct": "Target Body Fat % (optional)",
-          "tdee_engine": "TDEE Calculation Engine",
-          "activity_level": "Baseline Activity Level (PAL)",
-          "wearable_correction_factor": "Wearable Calorie Correction Factor (e.g. 0.85 - 1.0)"
+        "sections": {
+          "body_metrics": {
+            "name": "Body Metrics",
+            "description": "Core physical measurements used for BMR estimation.",
+            "data": {
+              "sex": "Biological Sex",
+              "birth_year": "Birth Year",
+              "height_cm": "Height",
+              "initial_weight_kg": "Initial Weight",
+              "body_fat_pct": "Body Fat % (optional, enables Katch-McArdle)"
+            }
+          },
+          "goals": {
+            "name": "Target Mode & Goals",
+            "description": "Choose Physiology-Guided or Manual mode and define your weight and body-composition goals.",
+            "data": {
+              "target_mode": "Target Mode",
+              "goal_type": "Goal",
+              "weekly_rate_kg": "Weekly Weight Change Rate (+ gain / - loss)",
+              "target_weight_kg": "Target Weight (optional, for Trends ETA)",
+              "target_body_fat_pct": "Target Body Fat % (optional)"
+            }
+          },
+          "tdee_settings": {
+            "name": "TDEE Engine & Wearable Calibration",
+            "description": "Configure energy expenditure calculation and wearable calorie correction.",
+            "data": {
+              "tdee_engine": "TDEE Calculation Engine",
+              "activity_level": "Baseline Activity Level (PAL)",
+              "wearable_correction_factor": "Wearable Calorie Correction Factor (e.g. 0.85 - 1.0)"
+            }
+          }
         }
       },
       "person_manual_targets": {
         "title": "Manual / Nutritionist Macro Targets",
         "description": "Set explicit daily targets (and optional Training Day overrides).",
-        "data": {
-          "manual_kcal": "Daily Calories (Rest / Default)",
-          "manual_protein_g": "Protein (Rest / Default)",
-          "manual_carbs_g": "Carbs (Rest / Default)",
-          "manual_fat_g": "Fat (Rest / Default)",
-          "manual_fiber_g": "Fiber (Rest / Default, optional)",
-          "manual_training_kcal": "Training Day Calories (optional)",
-          "manual_training_protein_g": "Training Day Protein (optional)",
-          "manual_training_carbs_g": "Training Day Carbs (optional)",
-          "manual_training_fat_g": "Training Day Fat (optional)",
-          "manual_training_fiber_g": "Training Day Fiber (optional)"
+        "sections": {
+          "rest_targets": {
+            "name": "Rest / Default Day Targets",
+            "description": "Daily calorie and macro targets applied by default.",
+            "data": {
+              "manual_kcal": "Daily Calories (Rest / Default)",
+              "manual_protein_g": "Protein (Rest / Default)",
+              "manual_carbs_g": "Carbs (Rest / Default)",
+              "manual_fat_g": "Fat (Rest / Default)",
+              "manual_fiber_g": "Fiber (Rest / Default, optional)"
+            }
+          },
+          "training_targets": {
+            "name": "Training Day Targets (optional)",
+            "description": "Optional overrides applied automatically on Training Days.",
+            "data": {
+              "manual_training_kcal": "Training Day Calories (optional)",
+              "manual_training_protein_g": "Training Day Protein (optional)",
+              "manual_training_carbs_g": "Training Day Carbs (optional)",
+              "manual_training_fat_g": "Training Day Fat (optional)",
+              "manual_training_fiber_g": "Training Day Fiber (optional)"
+            }
+          }
         }
       },
       "person_entities": {
@@ -84,11 +114,17 @@
       },
       "person_llm": {
         "title": "Per-Person LLM Override (optional)",
-        "description": "By default this profile inherits the Household Hub LLM. Enable override to use a different provider or model for this person.",
+        "description": "By default this profile inherits the Household Hub LLM. Enable override and pick a provider to configure only the fields required by that provider in the next step.",
         "data": {
           "llm_override_enabled": "Override Hub LLM for this person",
-          "llm_provider": "LLM Provider",
-          "ai_task_entity": "Home Assistant AI Task Entity (for HA AI Task provider)",
+          "llm_provider": "LLM Provider"
+        }
+      },
+      "person_llm_details": {
+        "title": "Person LLM Settings ({provider})",
+        "description": "Enter only the settings required for '{provider}' for this person profile. Increase the timeout (e.g. 180s) if using slower local models for multi-recipe meal planning.",
+        "data": {
+          "ai_task_entity": "Home Assistant AI Task Entity",
           "llm_api_key": "API Key",
           "llm_base_url": "Base URL",
           "llm_model": "Model Name",
@@ -122,6 +158,7 @@
       "init": {
         "title": "Manage Person Profile",
         "menu_options": {
+          "identity": "Identity, Linked Person & Language",
           "biometrics": "Biometrics & Calorie Targets",
           "entities": "Mapped Sensors & Services",
           "llm": "Per-Person LLM Override",
@@ -149,37 +186,79 @@
           "llm_timeout_s": "Request Timeout (seconds)"
         }
       },
+      "identity": {
+        "title": "Person Identity & Home Assistant Mapping",
+        "description": "Rename this profile, update the linked Home Assistant person entity or user ID, or change the language override.",
+        "data": {
+          "ha_person_entity": "Home Assistant Person Entity",
+          "display_name": "Display Name",
+          "ha_user_id": "Home Assistant User ID (auto-detected if linked)",
+          "language_override": "Language"
+        }
+      },
       "biometrics": {
         "title": "Biometrics & Calorie Targets",
-        "data": {
-          "sex": "Biological Sex",
-          "birth_year": "Birth Year",
-          "height_cm": "Height",
-          "initial_weight_kg": "Initial / Fallback Weight",
-          "body_fat_pct": "Body Fat %",
-          "target_mode": "Target Mode",
-          "goal_type": "Goal",
-          "weekly_rate_kg": "Weekly Weight Change Rate",
-          "target_weight_kg": "Target Weight (optional)",
-          "target_body_fat_pct": "Target Body Fat % (optional)",
-          "tdee_engine": "TDEE Calculation Engine",
-          "activity_level": "Baseline Activity Level (PAL)",
-          "wearable_correction_factor": "Wearable Correction Factor"
+        "description": "Update body measurements, target mode, weight goals, and TDEE calculation settings.",
+        "sections": {
+          "body_metrics": {
+            "name": "Body Metrics",
+            "description": "Core physical measurements used for BMR estimation.",
+            "data": {
+              "sex": "Biological Sex",
+              "birth_year": "Birth Year",
+              "height_cm": "Height",
+              "initial_weight_kg": "Initial / Fallback Weight",
+              "body_fat_pct": "Body Fat %"
+            }
+          },
+          "goals": {
+            "name": "Target Mode & Goals",
+            "description": "Choose Physiology-Guided or Manual mode and update your weight and body-composition goals.",
+            "data": {
+              "target_mode": "Target Mode",
+              "goal_type": "Goal",
+              "weekly_rate_kg": "Weekly Weight Change Rate",
+              "target_weight_kg": "Target Weight (optional)",
+              "target_body_fat_pct": "Target Body Fat % (optional)"
+            }
+          },
+          "tdee_settings": {
+            "name": "TDEE Engine & Wearable Calibration",
+            "description": "Configure energy expenditure calculation and wearable calorie correction.",
+            "data": {
+              "tdee_engine": "TDEE Calculation Engine",
+              "activity_level": "Baseline Activity Level (PAL)",
+              "wearable_correction_factor": "Wearable Correction Factor"
+            }
+          }
         }
       },
       "manual_targets": {
         "title": "Manual / Nutritionist Targets",
-        "data": {
-          "manual_kcal": "Daily Calories",
-          "manual_protein_g": "Protein",
-          "manual_carbs_g": "Carbs",
-          "manual_fat_g": "Fat",
-          "manual_fiber_g": "Fiber (optional)",
-          "manual_training_kcal": "Training Day Calories",
-          "manual_training_protein_g": "Training Day Protein",
-          "manual_training_carbs_g": "Training Day Carbs",
-          "manual_training_fat_g": "Training Day Fat",
-          "manual_training_fiber_g": "Training Day Fiber (optional)"
+        "description": "Update explicit daily calorie and macro targets and optional Training Day overrides.",
+        "sections": {
+          "rest_targets": {
+            "name": "Rest / Default Day Targets",
+            "description": "Daily calorie and macro targets applied by default.",
+            "data": {
+              "manual_kcal": "Daily Calories",
+              "manual_protein_g": "Protein",
+              "manual_carbs_g": "Carbs",
+              "manual_fat_g": "Fat",
+              "manual_fiber_g": "Fiber (optional)"
+            }
+          },
+          "training_targets": {
+            "name": "Training Day Targets (optional)",
+            "description": "Optional overrides applied automatically on Training Days.",
+            "data": {
+              "manual_training_kcal": "Training Day Calories",
+              "manual_training_protein_g": "Training Day Protein",
+              "manual_training_carbs_g": "Training Day Carbs",
+              "manual_training_fat_g": "Training Day Fat",
+              "manual_training_fiber_g": "Training Day Fiber (optional)"
+            }
+          }
         }
       },
       "entities": {
@@ -198,9 +277,16 @@
       },
       "llm": {
         "title": "Per-Person LLM Override",
+        "description": "Enable override and pick a provider to configure only its required settings on the next screen. Disabling override or selecting 'None' clears stored per-person credentials.",
         "data": {
           "llm_override_enabled": "Override Hub LLM",
-          "llm_provider": "LLM Provider",
+          "llm_provider": "LLM Provider"
+        }
+      },
+      "llm_details": {
+        "title": "Person LLM Settings ({provider})",
+        "description": "Configure '{provider}' for this person profile. For local Ollama models generating multi-meal suggestions/plans, keep timeout at 180s or higher.",
+        "data": {
           "ai_task_entity": "Home Assistant AI Task Entity",
           "llm_api_key": "API Key",
           "llm_base_url": "Base URL",
@@ -222,7 +308,8 @@
     "error": {
       "cannot_connect": "Failed to connect to the LLM endpoint.",
       "api_key_required": "An API key is required for the selected cloud LLM provider.",
-      "model_required": "Please specify a model name."
+      "model_required": "Please specify a model name.",
+      "name_required": "Display name is required (or pick a Home Assistant person entity)."
     }
   },
   "selector": {

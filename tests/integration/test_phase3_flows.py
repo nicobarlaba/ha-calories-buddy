@@ -455,15 +455,21 @@ async def test_config_flow_supports_phase3_adaptive_and_workout_entities(
     p_res = await hass.config_entries.flow.async_configure(
         p_res["flow_id"],
         {
-            CONF_SEX: "female",
-            CONF_HEIGHT_CM: 165.0,
-            CONF_INITIAL_WEIGHT_KG: 62.0,
-            CONF_TARGET_MODE: "physiology",
-            CONF_GOAL_TYPE: "lose_weight",
-            CONF_WEEKLY_RATE_KG: -0.3,
-            CONF_TARGET_WEIGHT_KG: 57.0,
-            CONF_TARGET_BODY_FAT_PCT: 21.0,
-            CONF_TDEE_ENGINE: TDEEEngineType.ADAPTIVE.value,
+            "body_metrics": {
+                CONF_SEX: "female",
+                CONF_HEIGHT_CM: 165.0,
+                CONF_INITIAL_WEIGHT_KG: 62.0,
+            },
+            "goals": {
+                CONF_TARGET_MODE: "physiology",
+                CONF_GOAL_TYPE: "lose_weight",
+                CONF_WEEKLY_RATE_KG: -0.3,
+                CONF_TARGET_WEIGHT_KG: 57.0,
+                CONF_TARGET_BODY_FAT_PCT: 21.0,
+            },
+            "tdee_settings": {
+                CONF_TDEE_ENGINE: TDEEEngineType.ADAPTIVE.value,
+            },
         },
     )
     p_res = await hass.config_entries.flow.async_configure(

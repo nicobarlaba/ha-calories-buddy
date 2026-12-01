@@ -35,36 +35,66 @@
       "person_biometrics": {
         "title": "Biometria, Obiettivi e Motore TDEE",
         "description": "Configura i parametri fisiologici oppure scegli la modalità Manuale / Nutrizionista.",
-        "data": {
-          "sex": "Sesso Biologico",
-          "birth_year": "Anno di Nascita",
-          "height_cm": "Altezza",
-          "initial_weight_kg": "Peso Iniziale",
-          "body_fat_pct": "Massa Grassa % (opzionale, attiva Katch-McArdle)",
-          "target_mode": "Modalità Target",
-          "goal_type": "Obiettivo",
-          "weekly_rate_kg": "Variazione Peso Settimanale (+ aumento / - dimagrimento)",
-          "target_weight_kg": "Peso Obiettivo (opzionale, per stima ETA Trend)",
-          "target_body_fat_pct": "Massa Grassa % Obiettivo (opzionale)",
-          "tdee_engine": "Motore Calcolo TDEE",
-          "activity_level": "Livello Attività Base (PAL)",
-          "wearable_correction_factor": "Fattore Correzione Wearable (es. 0.85 - 1.0)"
+        "sections": {
+          "body_metrics": {
+            "name": "Misure Corporee",
+            "description": "Parametri fisici di base usati per la stima del metabolismo basale (BMR).",
+            "data": {
+              "sex": "Sesso Biologico",
+              "birth_year": "Anno di Nascita",
+              "height_cm": "Altezza",
+              "initial_weight_kg": "Peso Iniziale",
+              "body_fat_pct": "Massa Grassa % (opzionale, attiva Katch-McArdle)"
+            }
+          },
+          "goals": {
+            "name": "Modalità Target e Obiettivi",
+            "description": "Scegli tra modalità Fisiologica o Manuale e definisci gli obiettivi di peso e composizione corporea.",
+            "data": {
+              "target_mode": "Modalità Target",
+              "goal_type": "Obiettivo",
+              "weekly_rate_kg": "Variazione Peso Settimanale (+ aumento / - dimagrimento)",
+              "target_weight_kg": "Peso Obiettivo (opzionale, per stima ETA Trend)",
+              "target_body_fat_pct": "Massa Grassa % Obiettivo (opzionale)"
+            }
+          },
+          "tdee_settings": {
+            "name": "Motore TDEE e Calibrazione Wearable",
+            "description": "Configura il calcolo del dispendio energetico e il fattore correttivo dei sensori wearable.",
+            "data": {
+              "tdee_engine": "Motore Calcolo TDEE",
+              "activity_level": "Livello Attività Base (PAL)",
+              "wearable_correction_factor": "Fattore Correzione Wearable (es. 0.85 - 1.0)"
+            }
+          }
         }
       },
       "person_manual_targets": {
         "title": "Target Manuali / Nutrizionista",
         "description": "Imposta calorie e macro esatti (e opzionalmente i valori per i giorni di allenamento).",
-        "data": {
-          "manual_kcal": "Calorie Giornaliere (Riposo / Default)",
-          "manual_protein_g": "Proteine (Riposo / Default)",
-          "manual_carbs_g": "Carboidrati (Riposo / Default)",
-          "manual_fat_g": "Grassi (Riposo / Default)",
-          "manual_fiber_g": "Fibre (Riposo / Default, opzionale)",
-          "manual_training_kcal": "Calorie Giorno Allenamento (opzionale)",
-          "manual_training_protein_g": "Proteine Giorno Allenamento (opzionale)",
-          "manual_training_carbs_g": "Carboidrati Giorno Allenamento (opzionale)",
-          "manual_training_fat_g": "Grassi Giorno Allenamento (opzionale)",
-          "manual_training_fiber_g": "Fibre Giorno Allenamento (opzionale)"
+        "sections": {
+          "rest_targets": {
+            "name": "Target Giorno di Riposo / Predefiniti",
+            "description": "Target giornalieri di calorie e macro applicati di default.",
+            "data": {
+              "manual_kcal": "Calorie Giornaliere (Riposo / Default)",
+              "manual_protein_g": "Proteine (Riposo / Default)",
+              "manual_carbs_g": "Carboidrati (Riposo / Default)",
+              "manual_fat_g": "Grassi (Riposo / Default)",
+              "manual_fiber_g": "Fibre (Riposo / Default, opzionale)"
+            }
+          },
+          "training_targets": {
+            "name": "Target Giorno di Allenamento (opzionale)",
+            "description": "Valori opzionali applicati automaticamente nei giorni di allenamento.",
+            "data": {
+              "manual_training_kcal": "Calorie Giorno Allenamento (opzionale)",
+              "manual_training_protein_g": "Proteine Giorno Allenamento (opzionale)",
+              "manual_training_carbs_g": "Carboidrati Giorno Allenamento (opzionale)",
+              "manual_training_fat_g": "Grassi Giorno Allenamento (opzionale)",
+              "manual_training_fiber_g": "Fibre Giorno Allenamento (opzionale)"
+            }
+          }
         }
       },
       "person_entities": {
@@ -84,11 +114,17 @@
       },
       "person_llm": {
         "title": "Sovrascrittura LLM Persona (opzionale)",
-        "description": "Di default la persona eredita l'LLM dall'Hub. Attiva la sovrascrittura per usare un provider o modello dedicato.",
+        "description": "Di default la persona eredita l'LLM dall'Hub. Attiva la sovrascrittura e scegli un provider per configurare solo i campi necessari nella schermata successiva.",
         "data": {
           "llm_override_enabled": "Sovrascrivi LLM Hub per questa persona",
-          "llm_provider": "Provider LLM",
-          "ai_task_entity": "Entità AI Task di Home Assistant (per provider HA AI Task)",
+          "llm_provider": "Provider LLM"
+        }
+      },
+      "person_llm_details": {
+        "title": "Parametri LLM Persona ({provider})",
+        "description": "Inserisci solo i parametri richiesti per '{provider}' per questo profilo persona. Per modelli locali Ollama che generano piani o suggerimenti pasto, mantieni il timeout a 180s o più.",
+        "data": {
+          "ai_task_entity": "Entità AI Task di Home Assistant",
           "llm_api_key": "API Key",
           "llm_base_url": "Base URL",
           "llm_model": "Nome Modello",
@@ -122,6 +158,7 @@
       "init": {
         "title": "Gestisci Profilo Persona",
         "menu_options": {
+          "identity": "Identità, Persona Collegata e Lingua",
           "biometrics": "Biometria e Target Calorici",
           "entities": "Sensori e Servizi Mappati",
           "llm": "Sovrascrittura LLM Persona",
@@ -149,37 +186,79 @@
           "llm_timeout_s": "Timeout Richiesta (secondi)"
         }
       },
+      "identity": {
+        "title": "Identità Persona e Mappatura Home Assistant",
+        "description": "Rinomina questo profilo, aggiorna l'entità person o lo User ID collegato in Home Assistant, oppure modifica la lingua.",
+        "data": {
+          "ha_person_entity": "Entità Person Home Assistant",
+          "display_name": "Nome Visualizzato",
+          "ha_user_id": "User ID Home Assistant (rilevato automaticamente se collegato)",
+          "language_override": "Lingua"
+        }
+      },
       "biometrics": {
         "title": "Biometria e Target Calorici",
-        "data": {
-          "sex": "Sesso Biologico",
-          "birth_year": "Anno di Nascita",
-          "height_cm": "Altezza",
-          "initial_weight_kg": "Peso Iniziale / Fallback",
-          "body_fat_pct": "Massa Grassa %",
-          "target_mode": "Modalità Target",
-          "goal_type": "Obiettivo",
-          "weekly_rate_kg": "Variazione Peso Settimanale",
-          "target_weight_kg": "Peso Obiettivo (opzionale)",
-          "target_body_fat_pct": "Massa Grassa % Obiettivo (opzionale)",
-          "tdee_engine": "Motore Calcolo TDEE",
-          "activity_level": "Livello Attività Base (PAL)",
-          "wearable_correction_factor": "Fattore Correzione Wearable"
+        "description": "Aggiorna misure corporee, modalità target, obiettivi di peso e motore di calcolo TDEE.",
+        "sections": {
+          "body_metrics": {
+            "name": "Misure Corporee",
+            "description": "Parametri fisici di base usati per la stima del metabolismo basale (BMR).",
+            "data": {
+              "sex": "Sesso Biologico",
+              "birth_year": "Anno di Nascita",
+              "height_cm": "Altezza",
+              "initial_weight_kg": "Peso Iniziale / Fallback",
+              "body_fat_pct": "Massa Grassa %"
+            }
+          },
+          "goals": {
+            "name": "Modalità Target e Obiettivi",
+            "description": "Scegli tra modalità Fisiologica o Manuale e aggiorna gli obiettivi di peso e composizione corporea.",
+            "data": {
+              "target_mode": "Modalità Target",
+              "goal_type": "Obiettivo",
+              "weekly_rate_kg": "Variazione Peso Settimanale",
+              "target_weight_kg": "Peso Obiettivo (opzionale)",
+              "target_body_fat_pct": "Massa Grassa % Obiettivo (opzionale)"
+            }
+          },
+          "tdee_settings": {
+            "name": "Motore TDEE e Calibrazione Wearable",
+            "description": "Configura il calcolo del dispendio energetico e il fattore correttivo dei sensori wearable.",
+            "data": {
+              "tdee_engine": "Motore Calcolo TDEE",
+              "activity_level": "Livello Attività Base (PAL)",
+              "wearable_correction_factor": "Fattore Correzione Wearable"
+            }
+          }
         }
       },
       "manual_targets": {
         "title": "Target Manuali / Nutrizionista",
-        "data": {
-          "manual_kcal": "Calorie Giornaliere",
-          "manual_protein_g": "Proteine",
-          "manual_carbs_g": "Carboidrati",
-          "manual_fat_g": "Grassi",
-          "manual_fiber_g": "Fibre (opzionale)",
-          "manual_training_kcal": "Calorie Giorno Allenamento",
-          "manual_training_protein_g": "Proteine Giorno Allenamento",
-          "manual_training_carbs_g": "Carboidrati Giorno Allenamento",
-          "manual_training_fat_g": "Grassi Giorno Allenamento",
-          "manual_training_fiber_g": "Fibre Giorno Allenamento (opzionale)"
+        "description": "Aggiorna i target giornalieri di calorie e macro e i valori opzionali per i giorni di allenamento.",
+        "sections": {
+          "rest_targets": {
+            "name": "Target Giorno di Riposo / Predefiniti",
+            "description": "Target giornalieri di calorie e macro applicati di default.",
+            "data": {
+              "manual_kcal": "Calorie Giornaliere",
+              "manual_protein_g": "Proteine",
+              "manual_carbs_g": "Carboidrati",
+              "manual_fat_g": "Grassi",
+              "manual_fiber_g": "Fibre (opzionale)"
+            }
+          },
+          "training_targets": {
+            "name": "Target Giorno di Allenamento (opzionale)",
+            "description": "Valori opzionali applicati automaticamente nei giorni di allenamento.",
+            "data": {
+              "manual_training_kcal": "Calorie Giorno Allenamento",
+              "manual_training_protein_g": "Proteine Giorno Allenamento",
+              "manual_training_carbs_g": "Carboidrati Giorno Allenamento",
+              "manual_training_fat_g": "Grassi Giorno Allenamento",
+              "manual_training_fiber_g": "Fibre Giorno Allenamento (opzionale)"
+            }
+          }
         }
       },
       "entities": {
@@ -198,9 +277,16 @@
       },
       "llm": {
         "title": "Sovrascrittura LLM Persona",
+        "description": "Attiva la sovrascrittura e scegli un provider per configurare solo i relativi parametri nella schermata successiva. Disattivandola o scegliendo 'Nessuno' le credenziali dedicate vengono rimosse.",
         "data": {
           "llm_override_enabled": "Sovrascrivi LLM Hub",
-          "llm_provider": "Provider LLM",
+          "llm_provider": "Provider LLM"
+        }
+      },
+      "llm_details": {
+        "title": "Parametri LLM Persona ({provider})",
+        "description": "Configura '{provider}' per questo profilo persona. Con Ollama locale su proposte pasto/piani complessi è consigliato un timeout >= 180s.",
+        "data": {
           "ai_task_entity": "Entità AI Task di Home Assistant",
           "llm_api_key": "API Key",
           "llm_base_url": "Base URL",
@@ -222,7 +308,8 @@
     "error": {
       "cannot_connect": "Connessione all'endpoint LLM non riuscita.",
       "api_key_required": "È necessaria un'API key per il provider cloud selezionato.",
-      "model_required": "Specifica il nome del modello."
+      "model_required": "Specifica il nome del modello.",
+      "name_required": "Inserisci il nome visualizzato (o seleziona un'entità person)."
     }
   },
   "selector": {
