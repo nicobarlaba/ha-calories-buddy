@@ -28,6 +28,21 @@ def _extract_i18n_keys(source: str) -> list[str]:
     return re.findall(r"^\s{2}([a-zA-Z0-9_]+)\s*:", source, re.MULTILINE)
 
 
+def _extract_i18n_entries(source: str) -> dict[str, str]:
+    """Extract top-level key -> string literal value pairs from a JS i18n module."""
+    matches = re.findall(
+        r'^\s{2}([a-zA-Z0-9_]+)\s*:\s*"((?:[^"\\]|\\.)*)"\s*,?\s*$',
+        source,
+        re.MULTILINE,
+    )
+    return dict(matches)
+
+
+def _extract_placeholders(text: str) -> list[str]:
+    """Extract sorted `{placeholder}` tokens from a localized template string."""
+    return sorted(re.findall(r"\{([a-zA-Z0-9_]+)\}", text))
+
+
 def test_frontend_bundle_files_and_exports_exist() -> None:
     """Verify modular ES frontend files exist with expected custom element hooks and v0.3.1 exports."""
     assert VERSION == "0.3.1"
@@ -94,6 +109,11 @@ def test_frontend_bundle_files_and_exports_exist() -> None:
     api_js = (Path(FRONTEND_DIR) / "api.js").read_text(encoding="utf-8")
     assert "deleteMealFeedback(" in api_js
     assert '"delete_meal_feedback"' in api_js
+    assert "_inflight" in api_js
+    assert "overrideFood(" in api_js
+    assert '"override_food"' in api_js
+    assert "getRecipe(" in api_js
+    assert '"get_recipe"' in api_js
 
     scanner_js = (Path(FRONTEND_DIR) / "components/barcode-scanner.js").read_text(
         encoding="utf-8"
@@ -114,6 +134,9 @@ def test_frontend_bundle_files_and_exports_exist() -> None:
     assert "export function renderRecipeBadge" in utils_js
     assert "export function getUnitOptionsForFood" in utils_js
     assert "export function getDefaultUnitAndQty" in utils_js
+    assert "export function wireTwoTapConfirm" in utils_js
+    assert "dataset.armed" in utils_js
+    assert "scodella" not in utils_js
 
     for view_rel in (
         "views/preferences-view.js",
@@ -122,8 +145,18 @@ def test_frontend_bundle_files_and_exports_exist() -> None:
         "views/plan-view.js",
     ):
         view_js = (Path(FRONTEND_DIR) / view_rel).read_text(encoding="utf-8")
-        assert "dataset.armed" in view_js, f"Missing 2-tap confirm in {view_rel}"
+        assert (
+            "wireTwoTapConfirm" in view_js or "dataset.armed" in view_js
+        ), f"Missing 2-tap confirm in {view_rel}"
         assert "confirm_delete_btn" in view_js, f"Missing confirm i18n key in {view_rel}"
+
+    i18n_index_js = (Path(FRONTEND_DIR) / "i18n/index.js").read_text(encoding="utf-8")
+    assert not re.search(
+        r"^\s*import\b.*(?:en|it)\.js", i18n_index_js, re.MULTILINE
+    ), "i18n/index.js must lazy-load en.js and it.js without static imports"
+    assert "export function ensureLanguageLoaded" in i18n_index_js
+    assert 'import("./en.js")' in i18n_index_js
+    assert 'import("./it.js")' in i18n_index_js
 
     en_js = (Path(FRONTEND_DIR) / "i18n/en.js").read_text(encoding="utf-8")
     it_js = (Path(FRONTEND_DIR) / "i18n/it.js").read_text(encoding="utf-8")
@@ -135,7 +168,26 @@ def test_frontend_bundle_files_and_exports_exist() -> None:
         f"i18n key mismatch: only_en={set(en_keys) - set(it_keys)} "
         f"only_it={set(it_keys) - set(en_keys)}"
     )
+    en_entries = _extract_i18n_entries(en_js)
+    it_entries = _extract_i18n_entries(it_js)
+    assert set(en_entries) == set(en_keys), "Failed to parse all i18n/en.js entries"
+    assert set(it_entries) == set(it_keys), "Failed to parse all i18n/it.js entries"
+    placeholder_mismatches = {
+        key: (_extract_placeholders(en_entries[key]), _extract_placeholders(it_entries[key]))
+        for key in en_keys
+        if _extract_placeholders(en_entries[key]) != _extract_placeholders(it_entries[key])
+    }
+    assert not placeholder_mismatches, (
+        f"i18n placeholder mismatch between en.js and it.js: {placeholder_mismatches}"
+    )
     for key in (
+        "tab_diary",
+        "training_source_activity",
+        "warn_estimated_portion",
+        "of_which_sugars",
+        "remember_portion_label",
+        "unit_bottle",
+        "unit_pint",
         "trends_14d",
         "recipe_reassociate_btn",
         "confirm_delete_btn",

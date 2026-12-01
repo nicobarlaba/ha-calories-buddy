@@ -1,5 +1,44 @@
-/** Shared HTML escaping, slot inference, localization, recipe badges, unit options, and macro pie math */
-import { t } from "./i18n/index.js";
+/** Shared HTML escaping, Intl formatters, two-tap confirm, recipe badges, unit options, and macro math */
+import { resolveLang, t } from "./i18n/index.js";
+
+const _numFmtCache = new Map();
+const _dateFmtCache = new Map();
+const _armedConfirmState = new WeakMap();
+
+function _intlLocale(language) {
+  return resolveLang(language) === "it" ? "it-IT" : "en-US";
+}
+
+function _getNumberFormatter(language, maxDecimals = 1, minDecimals = 0, useGrouping = false) {
+  const locale = _intlLocale(language);
+  const key = `${locale}|${minDecimals}|${maxDecimals}|${useGrouping ? 1 : 0}`;
+  let fmt = _numFmtCache.get(key);
+  if (!fmt) {
+    fmt = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: minDecimals,
+      maximumFractionDigits: maxDecimals,
+      useGrouping,
+    });
+    _numFmtCache.set(key, fmt);
+  }
+  return fmt;
+}
+
+function _getDateFormatter(language, variant, options) {
+  const locale = _intlLocale(language);
+  const key = `${locale}|${variant}`;
+  let fmt = _dateFmtCache.get(key);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(locale, options);
+    _dateFmtCache.set(key, fmt);
+  }
+  return fmt;
+}
+
+function _capitalizeFirst(str) {
+  if (!str) return "";
+  return str.charAt(0).toUpperCase() + str.slice(1);
+}
 
 export function escapeHtml(value) {
   if (value === null || value === undefined) return "";
@@ -15,10 +54,143 @@ export function round1(val) {
   return Math.round((Number(val) || 0) * 10) / 10;
 }
 
+export function formatNumber(val, lang = "en", maxDecimals = 1, minDecimals = 0) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return "0";
+  return _getNumberFormatter(lang, maxDecimals, minDecimals, false).format(num);
+}
+
+export function parseIsoDateLocal(isoStr) {
+  if (!isoStr || typeof isoStr !== "string") return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(isoStr.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const d = new Date(year, month - 1, day);
+  if (
+    d.getFullYear() !== year ||
+    d.getMonth() !== month - 1 ||
+    d.getDate() !== day
+  ) {
+    return null;
+  }
+  return d;
+}
+
+export function toLocalIsoDate(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(d.getTime())) return "";
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+export function shiftIsoDate(isoStr, deltaDays) {
+  const d = parseIsoDateLocal(isoStr);
+  if (!d) return isoStr || "";
+  d.setDate(d.getDate() + Number(deltaDays || 0));
+  return toLocalIsoDate(d);
+}
+
+export function formatDateShort(isoStr, lang = "en") {
+  const d = parseIsoDateLocal(isoStr);
+  if (!d) return String(isoStr || "");
+  const formatted = _getDateFormatter(lang, "date_short", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+  }).format(d);
+  return _capitalizeFirst(formatted);
+}
+
+export function formatDayPill(isoStr, lang = "en") {
+  const d = parseIsoDateLocal(isoStr);
+  if (!d) return String(isoStr || "");
+  const formatted = _getDateFormatter(lang, "day_pill", {
+    weekday: "short",
+    day: "numeric",
+  }).format(d);
+  return _capitalizeFirst(formatted);
+}
+
+export function formatAxisDate(isoStr, lang = "en") {
+  const d = parseIsoDateLocal(isoStr);
+  if (!d) return String(isoStr || "");
+  return _getDateFormatter(lang, "axis_date", {
+    day: "numeric",
+    month: "short",
+  }).format(d);
+}
+
+export function formatDateTimeShort(isoDateTimeStr, lang = "en") {
+  if (!isoDateTimeStr) return "";
+  const d = new Date(isoDateTimeStr);
+  if (Number.isNaN(d.getTime())) return String(isoDateTimeStr);
+  return _getDateFormatter(lang, "datetime_short", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(d);
+}
+
+export function formatSugarsInline(sugarsG, lang = "en") {
+  if (sugarsG === null || sugarsG === undefined) return "";
+  const num = Number(sugarsG);
+  if (!Number.isFinite(num) || num <= 0) return "";
+  return t(lang, "sugars_inline_compact", {
+    grams: formatNumber(round1(num), lang, 1),
+  });
+}
+
+export function formatSugarsSubline(sugarsG, lang = "en") {
+  if (sugarsG === null || sugarsG === undefined) return "";
+  const num = Number(sugarsG);
+  if (!Number.isFinite(num) || num < 0) return "";
+  return t(lang, "of_which_sugars", {
+    grams: formatNumber(round1(num), lang, 1),
+  });
+}
+
+export function formatGPerKg(val, lang = "en") {
+  if (val === null || val === undefined) return "";
+  const num = Number(val);
+  if (!Number.isFinite(num)) return "";
+  return `${formatNumber(num, lang, 1, 1)} ${t(lang, "unit_g_per_kg")}`;
+}
+
+export function formatMacroShort(macros, lang = "en", { includeSugars = true } = {}) {
+  if (!macros) return "";
+  const p = formatNumber(round1(macros.protein_g || 0), lang, 1);
+  const c = formatNumber(round1(macros.carbs_g || 0), lang, 1);
+  const f = formatNumber(round1(macros.fat_g || 0), lang, 1);
+  const fib = formatNumber(round1(macros.fiber_g || 0), lang, 1);
+  const base = `${t(lang, "macro_short_p")} ${p}g · ${t(lang, "macro_short_c")} ${c}g · ${t(lang, "macro_short_f")} ${f}g · ${t(lang, "macro_short_fib")} ${fib}g`;
+  if (!includeSugars) return base;
+  const sug = formatSugarsInline(macros.sugars_g, lang);
+  return sug ? `${base} · ${sug}` : base;
+}
+
+export function localizeSafetyWarning(code, lang = "en") {
+  if (!code) return "";
+  const key = `safety_${code}`;
+  const translated = t(lang, key);
+  return translated === key ? String(code) : translated;
+}
+
+export function localizeEngineName(engine, lang = "en") {
+  if (!engine) return "";
+  const key = `engine_${engine}`;
+  const translated = t(lang, key);
+  return translated === key ? String(engine) : translated;
+}
+
 export function localizedFoodName(food, language = "en") {
   if (!food) return "";
   if (food.preferred_alias) return food.preferred_alias;
-  if (language === "it" && food.name_it) return food.name_it;
+  if (resolveLang(language) === "it" && food.name_it) return food.name_it;
   return food.name || "";
 }
 
@@ -65,10 +237,10 @@ export function computeMacroPieSlices(macros) {
   const totalKcal = pKcal + cKcal + fKcal + fibKcal;
 
   const raw = [
-    { key: "protein", grams: pG, kcal: pKcal, color: "#42a5f5" },
-    { key: "carbs", grams: cG, kcal: cKcal, color: "#ffa726" },
-    { key: "fat", grams: fG, kcal: fKcal, color: "#ab47bc" },
-    { key: "fiber", grams: fibG, kcal: fibKcal, color: "#66bb6a" },
+    { key: "protein", grams: pG, kcal: pKcal, color: "var(--macro-protein, #42a5f5)" },
+    { key: "carbs", grams: cG, kcal: cKcal, color: "var(--macro-carbs, #ffa726)" },
+    { key: "fat", grams: fG, kcal: fKcal, color: "var(--macro-fat, #ab47bc)" },
+    { key: "fiber", grams: fibG, kcal: fibKcal, color: "var(--macro-fiber, #66bb6a)" },
   ];
 
   return {
@@ -101,9 +273,72 @@ export function isRecipeItem(item) {
 
 export function renderRecipeBadge(lang = "en") {
   const label = t(lang, "recipe_badge") || "Recipe";
-  return `<span class="pill recipe-pill" title="${escapeHtml(label)}"><svg class="moleskine-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="1.5" width="10.5" height="13" rx="1.8" fill="#4a3525" stroke="currentColor" stroke-width="0.9"/><line x1="4.6" y1="1.8" x2="4.6" y2="14.2" stroke="rgba(255,255,255,0.35)" stroke-width="0.8"/><line x1="10.7" y1="1.7" x2="10.7" y2="14.3" stroke="#f0a500" stroke-width="1.35"/><path d="M7.5 14v1.8l1-.6 1 .6V14z" fill="#f0a500"/></svg><span>${escapeHtml(label)}</span></span>`;
+  return `<span class="pill recipe-pill" title="${escapeHtml(label)}"><span class="moleskine-ico" aria-hidden="true"></span><span>${escapeHtml(label)}</span></span>`;
 }
 
+export function disarmTwoTapConfirm(btn) {
+  if (!btn) return;
+  const state = _armedConfirmState.get(btn);
+  if (state) {
+    if (state.timer) {
+      clearTimeout(state.timer);
+    }
+    _armedConfirmState.delete(btn);
+    if (btn.isConnected) {
+      btn.textContent = state.origText;
+      btn.className = state.origClass;
+    }
+  }
+  delete btn.dataset.armed;
+}
+
+export function handleTwoTapConfirmClick(btn, opts = {}) {
+  if (!btn) return false;
+  const confirmLabel =
+    opts.confirmLabel || t(opts.lang || "en", "confirm_delete_btn");
+  const timeoutMs = Number(opts.timeoutMs || 3000);
+  const onConfirm = opts.onConfirm;
+
+  if (btn.dataset.armed === "1") {
+    disarmTwoTapConfirm(btn);
+    if (typeof onConfirm === "function") {
+      onConfirm(btn);
+    }
+    return true;
+  }
+
+  const origText = btn.textContent;
+  const origClass = btn.className;
+  btn.dataset.armed = "1";
+  btn.textContent = confirmLabel;
+  btn.classList.remove("secondary", "icon-danger-btn", "active");
+  btn.classList.add("danger");
+  const timer = setTimeout(() => disarmTwoTapConfirm(btn), timeoutMs);
+  _armedConfirmState.set(btn, { timer, origText, origClass });
+  return false;
+}
+
+export function wireTwoTapConfirm(btn, optsOrLabel, maybeOnConfirm = null) {
+  if (!btn) return () => {};
+  let options;
+  if (optsOrLabel && typeof optsOrLabel === "object") {
+    options = { ...optsOrLabel };
+  } else {
+    options = {
+      confirmLabel: optsOrLabel,
+      onConfirm: maybeOnConfirm,
+    };
+  }
+  const listenerOpts = options.signal ? { signal: options.signal } : undefined;
+  const onClick = () => handleTwoTapConfirmClick(btn, options);
+  btn.addEventListener("click", onClick, listenerOpts);
+  return () => {
+    disarmTwoTapConfirm(btn);
+    btn.removeEventListener("click", onClick);
+  };
+}
+
+/** Single-source-of-truth category defaults mirrored 1:1 from core/nutrition/units.py */
 export const CATEGORY_UNIT_DEFAULTS_G = {
   oil: { tbsp: 10.0, tsp: 4.0 },
   dairy: { cup: 240.0, tbsp: 15.0, tsp: 5.0, pack: 150.0 },
@@ -116,28 +351,53 @@ export const CATEGORY_UNIT_DEFAULTS_G = {
   vegetables: { piece: 120.0 },
   nuts: { tbsp: 15.0, tsp: 5.0, piece: 3.0 },
   snack: { tbsp: 18.0, tsp: 6.0, serving: 30.0 },
-  beverage: { cup: 200.0, pack: 200.0 },
+  beverage: {
+    cup: 200.0,
+    can: 330.0,
+    bottle: 330.0,
+    pint: 500.0,
+    pack: 200.0,
+    serving: 250.0,
+  },
+  pizza: { piece: 330.0, serving: 330.0, slice: 85.0 },
+  prepared_meal: { serving: 300.0, piece: 250.0, pack: 300.0 },
+  bakery: { piece: 70.0, slice: 60.0, serving: 70.0 },
   pasta: { serving: 80.0 },
   rice: { serving: 80.0 },
   grains: { serving: 80.0 },
   oats: { tbsp: 10.0, serving: 40.0 },
-  other: { tbsp: 15.0, tsp: 5.0, cup: 200.0, serving: 100.0 },
+  other: { tbsp: 15.0, tsp: 5.0, cup: 200.0 },
 };
 
-const UNIT_LABEL_KEYS = {
+export const UNIT_LABEL_KEYS = {
   g: "unit_g",
+  kg: "unit_kg",
+  oz: "unit_oz",
+  lb: "unit_lb",
   ml: "unit_ml",
+  l: "unit_l",
   tbsp: "unit_tbsp",
   tsp: "unit_tsp",
   cup: "unit_cup",
+  glass: "unit_glass",
   piece: "unit_piece",
+  pcs: "unit_pcs",
   slice: "unit_slice",
   serving: "unit_serving",
+  scoop: "unit_scoop",
   can: "unit_can",
+  bottle: "unit_bottle",
+  pint: "unit_pint",
+  bar: "unit_bar",
   pack: "unit_pack",
 };
 
 const LIQUID_OR_SEMILIQUID_CATS = new Set(["oil", "dairy", "beverage"]);
+const MASS_OR_VOLUME_UNITS = new Set(["g", "kg", "oz", "lb", "ml", "l"]);
+
+export function isMassOrVolumeUnit(unit) {
+  return MASS_OR_VOLUME_UNITS.has(String(unit || "").trim().toLowerCase());
+}
 
 export function getFoodUnitGrams(unit, food) {
   const u = String(unit || "g").trim().toLowerCase();
@@ -209,10 +469,10 @@ export function getUnitOptionsForFood(food, lang = "en", currentUnit = null) {
 
   if (!cat) {
     addOpt("piece", 55);
-    addOpt("tbsp", 12);
+    addOpt("tbsp", 15);
     addOpt("tsp", 5);
-    addOpt("slice", 30);
-    addOpt("serving", 100);
+    addOpt("cup", 200);
+    addOpt("slice", 35);
   }
 
   if (currentUnit) {
@@ -257,7 +517,17 @@ export function getDefaultUnitAndQty(food, { preferGramsForBulk = false } = {}) 
   if (cat === "beverage" && merged.cup) {
     return { unit: "cup", quantity: 1 };
   }
-  for (const preferred of ["piece", "slice", "can", "pack", "cup", "tbsp", "serving"]) {
+  for (const preferred of [
+    "piece",
+    "slice",
+    "can",
+    "bottle",
+    "pint",
+    "pack",
+    "cup",
+    "tbsp",
+    "serving",
+  ]) {
     if (typeof merged[preferred] === "number" && merged[preferred] > 0) {
       return { unit: preferred, quantity: 1 };
     }

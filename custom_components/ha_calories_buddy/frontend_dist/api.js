@@ -1,8 +1,26 @@
-/** WebSocket API client for ha-calories-buddy Lovelace card v0.3.0 */
+/** WebSocket API client for ha-calories-buddy Lovelace card */
+
+function normalizeOptionalDate(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function stablePayloadKey(command, payload) {
+  const keys = Object.keys(payload || {}).sort();
+  const ordered = {};
+  for (const k of keys) {
+    if (payload[k] !== undefined) {
+      ordered[k] = payload[k];
+    }
+  }
+  return `${command}:${JSON.stringify(ordered)}`;
+}
 
 export class CaloriesBuddyApi {
   constructor(hass) {
     this._hass = hass;
+    this._inflight = new Map();
   }
 
   setHass(hass) {
@@ -16,30 +34,67 @@ export class CaloriesBuddyApi {
     });
   }
 
+  /** Deduplicate concurrent identical idempotent read WS commands only. */
+  callDedup(command, payload = {}) {
+    const key = stablePayloadKey(command, payload);
+    const existing = this._inflight.get(key);
+    if (existing) return existing;
+    const req = Promise.resolve()
+      .then(() => this.call(command, payload))
+      .finally(() => {
+        if (this._inflight.get(key) === req) {
+          this._inflight.delete(key);
+        }
+      });
+    this._inflight.set(key, req);
+    return req;
+  }
+
   listPersons() {
-    return this.call("list_persons");
+    return this.callDedup("list_persons");
   }
 
   getDashboard(personId, dateStr = null) {
     const payload = {};
     if (personId) payload.person_id = personId;
-    if (dateStr) payload.date = dateStr;
-    return this.call("dashboard", payload);
+    const cleanDate = normalizeOptionalDate(dateStr);
+    if (cleanDate) payload.date = cleanDate;
+    return this.callDedup("dashboard", payload);
   }
 
-  logText(personId, text, dateStr = null, mealSlot = null) {
+  dashboard(personId, dateStr = null) {
+    return this.getDashboard(personId, dateStr);
+  }
+
+  /**
+   * Parse and log free-text meal input.
+   * Accepts (personId, text, dateStr, mealSlot) or (personId, text, { date, mealSlot }).
+   */
+  logText(personId, text, dateOrOpts = null, mealSlot = null) {
     const payload = { text };
     if (personId) payload.person_id = personId;
-    if (dateStr) payload.date = dateStr;
-    if (mealSlot) payload.meal_slot = mealSlot;
+    if (dateOrOpts && typeof dateOrOpts === "object") {
+      const cleanDate = normalizeOptionalDate(dateOrOpts.date);
+      const slot = dateOrOpts.mealSlot ?? dateOrOpts.meal_slot;
+      if (cleanDate) payload.date = cleanDate;
+      if (slot) payload.meal_slot = slot;
+    } else {
+      const cleanDate = normalizeOptionalDate(dateOrOpts);
+      if (cleanDate) payload.date = cleanDate;
+      if (mealSlot) payload.meal_slot = mealSlot;
+    }
     return this.call("log_text", payload);
   }
 
-  logItem(personId, itemPayload) {
-    return this.call("log_item", {
+  logItem(personId, itemPayload, dateStr = null) {
+    const payload = {
       ...(personId ? { person_id: personId } : {}),
-      ...itemPayload,
-    });
+      ...(itemPayload || {}),
+    };
+    const cleanDate = normalizeOptionalDate(dateStr ?? payload.date);
+    if (cleanDate) payload.date = cleanDate;
+    else delete payload.date;
+    return this.call("log_item", payload);
   }
 
   confirmMeal(personId, logId, promoteToVault = false) {
@@ -54,7 +109,7 @@ export class CaloriesBuddyApi {
     return this.call("add_meal_item", {
       ...(personId ? { person_id: personId } : {}),
       log_id: logId,
-      ...itemPayload,
+      ...(itemPayload || {}),
     });
   }
 
@@ -64,9 +119,9 @@ export class CaloriesBuddyApi {
       log_id: logId,
       item_id: itemId,
       quantity,
-      unit,
-      state,
     };
+    if (unit) payload.unit = unit;
+    if (state) payload.state = state;
     if (foodId) payload.food_id = foodId;
     return this.call("update_meal_item", payload);
   }
@@ -110,7 +165,7 @@ export class CaloriesBuddyApi {
     if (opts.category) payload.category = opts.category;
     if (opts.limit !== undefined) payload.limit = opts.limit;
     if (opts.offset !== undefined) payload.offset = opts.offset;
-    return this.call("search_foods", payload);
+    return this.callDedup("search_foods", payload);
   }
 
   lookupBarcode(personId, barcode) {
@@ -121,30 +176,92 @@ export class CaloriesBuddyApi {
   }
 
   saveFood(personId, foodPayload) {
-    return this.call("save_food", {
-      ...(personId ? { person_id: personId } : {}),
-      ...foodPayload,
-    });
+    const isSinglePayload =
+      personId && typeof personId === "object" && foodPayload === undefined;
+    const payload = isSinglePayload ? { ...personId } : { ...(foodPayload || {}) };
+    if (!isSinglePayload && personId) payload.person_id = personId;
+    if (payload.sugars_g_per_100g === "" || payload.sugars_g_per_100g === undefined) {
+      delete payload.sugars_g_per_100g;
+    }
+    if (payload.fiber_g_per_100g === "" || payload.fiber_g_per_100g === undefined) {
+      delete payload.fiber_g_per_100g;
+    }
+    if (payload.yield_factor === "" || payload.yield_factor === undefined) {
+      delete payload.yield_factor;
+    }
+    if (payload.merge_custom_portions !== undefined) {
+      payload.merge_custom_portions = Boolean(payload.merge_custom_portions);
+    }
+    return this.call("save_food", payload);
   }
 
-  logWeight(personId, weightKg) {
-    return this.call("log_weight", {
+  /**
+   * Partially update a per-person food override (e.g. 1-tap Remember Portion).
+   * Accepts (payload), (personId, payload), or (personId, foodId, payload).
+   */
+  overrideFood(personId, foodIdOrPayload, overridePayload = {}) {
+    let payload;
+    if (
+      personId &&
+      typeof personId === "object" &&
+      foodIdOrPayload === undefined
+    ) {
+      payload = { ...personId };
+    } else if (foodIdOrPayload && typeof foodIdOrPayload === "object") {
+      payload = {
+        ...(personId ? { person_id: personId } : {}),
+        ...foodIdOrPayload,
+      };
+    } else {
+      payload = {
+        ...(personId ? { person_id: personId } : {}),
+        food_id: foodIdOrPayload,
+        ...(overridePayload || {}),
+      };
+    }
+    if (payload.merge_custom_portions === undefined) {
+      payload.merge_custom_portions = true;
+    } else {
+      payload.merge_custom_portions = Boolean(payload.merge_custom_portions);
+    }
+    if (payload.sugars_g_per_100g === "" || payload.sugars_g_per_100g === undefined) {
+      delete payload.sugars_g_per_100g;
+    }
+    if (payload.fiber_g_per_100g === "" || payload.fiber_g_per_100g === undefined) {
+      delete payload.fiber_g_per_100g;
+    }
+    if (payload.yield_factor === "" || payload.yield_factor === undefined) {
+      delete payload.yield_factor;
+    }
+    return this.call("override_food", payload);
+  }
+
+  logWeight(personId, weightKg, dateStr = null) {
+    const payload = {
       ...(personId ? { person_id: personId } : {}),
       weight_kg: weightKg,
-    });
+    };
+    const cleanDate = normalizeOptionalDate(dateStr);
+    if (cleanDate) payload.date = cleanDate;
+    return this.call("log_weight", payload);
   }
 
   getPlan(personId, referenceDate = null) {
     const payload = { ...(personId ? { person_id: personId } : {}) };
-    if (referenceDate) payload.reference_date = referenceDate;
-    return this.call("get_plan", payload);
+    const cleanDate = normalizeOptionalDate(referenceDate);
+    if (cleanDate) payload.reference_date = cleanDate;
+    return this.callDedup("get_plan", payload);
   }
 
   generatePlan(personId, opts = {}) {
-    return this.call("generate_plan", {
+    const payload = {
       ...(personId ? { person_id: personId } : {}),
-      ...opts,
-    });
+      ...(opts || {}),
+    };
+    const cleanStart = normalizeOptionalDate(payload.start_date);
+    if (cleanStart) payload.start_date = cleanStart;
+    else delete payload.start_date;
+    return this.call("generate_plan", payload);
   }
 
   suggestMeal(personId, opts = {}) {
@@ -161,7 +278,8 @@ export class CaloriesBuddyApi {
       suggestion,
       scale,
     };
-    if (dateStr) payload.date = dateStr;
+    const cleanDate = normalizeOptionalDate(dateStr);
+    if (cleanDate) payload.date = cleanDate;
     return this.call("log_suggestion", payload);
   }
 
@@ -182,14 +300,18 @@ export class CaloriesBuddyApi {
   }
 
   rebalanceToday(personId, opts = {}) {
-    return this.call("rebalance_today", {
+    const payload = {
       ...(personId ? { person_id: personId } : {}),
-      ...opts,
-    });
+      ...(opts || {}),
+    };
+    const cleanDate = normalizeOptionalDate(payload.date);
+    if (cleanDate) payload.date = cleanDate;
+    else delete payload.date;
+    return this.call("rebalance_today", payload);
   }
 
   getPreferences(personId) {
-    return this.call("get_preferences", {
+    return this.callDedup("get_preferences", {
       ...(personId ? { person_id: personId } : {}),
     });
   }
@@ -197,7 +319,7 @@ export class CaloriesBuddyApi {
   upsertPreference(personId, prefPayload) {
     return this.call("upsert_preference", {
       ...(personId ? { person_id: personId } : {}),
-      ...prefPayload,
+      ...(prefPayload || {}),
     });
   }
 
@@ -224,20 +346,43 @@ export class CaloriesBuddyApi {
     });
   }
 
-  listRecipes(personId, query = "", opts = {}) {
+  /**
+   * List homemade recipes.
+   * Accepts (personId, query, { limit, offset, summaryOnly }) or (personId, { query, limit, offset, summaryOnly }).
+   */
+  listRecipes(personId, queryOrOpts = "", opts = {}) {
+    const isOptsObj = queryOrOpts !== null && typeof queryOrOpts === "object";
+    const options = isOptsObj ? queryOrOpts : opts || {};
+    const query = isOptsObj
+      ? String(options.query || "")
+      : String(queryOrOpts || "");
     const payload = {
       ...(personId ? { person_id: personId } : {}),
       query,
     };
-    if (opts.limit !== undefined) payload.limit = opts.limit;
-    if (opts.offset !== undefined) payload.offset = opts.offset;
-    return this.call("list_recipes", payload);
+    if (options.limit !== undefined) payload.limit = options.limit;
+    if (options.offset !== undefined) payload.offset = options.offset;
+    const summaryOnly =
+      options.summaryOnly !== undefined
+        ? options.summaryOnly
+        : options.summary_only;
+    if (summaryOnly !== undefined) {
+      payload.summary_only = Boolean(summaryOnly);
+    }
+    return this.callDedup("list_recipes", payload);
+  }
+
+  getRecipe(personId, recipeId) {
+    return this.callDedup("get_recipe", {
+      ...(personId ? { person_id: personId } : {}),
+      recipe_id: recipeId,
+    });
   }
 
   saveRecipe(personId, recipePayload) {
     return this.call("save_recipe", {
       ...(personId ? { person_id: personId } : {}),
-      ...recipePayload,
+      ...(recipePayload || {}),
     });
   }
 
@@ -256,32 +401,44 @@ export class CaloriesBuddyApi {
   }
 
   getShoppingDraft(personId, includeCommitted = true) {
-    return this.call("get_shopping_draft", {
+    return this.callDedup("get_shopping_draft", {
       ...(personId ? { person_id: personId } : {}),
       include_committed: includeCommitted,
     });
   }
 
   generateShoppingDraft(personId, opts = {}) {
-    return this.call("generate_shopping_draft", {
+    const payload = {
       ...(personId ? { person_id: personId } : {}),
-      ...opts,
-    });
+      ...(opts || {}),
+    };
+    const cleanStart = normalizeOptionalDate(payload.start_date);
+    if (cleanStart) payload.start_date = cleanStart;
+    else delete payload.start_date;
+    const cleanEnd = normalizeOptionalDate(payload.end_date);
+    if (cleanEnd) payload.end_date = cleanEnd;
+    else delete payload.end_date;
+    return this.call("generate_shopping_draft", payload);
   }
 
-  updateShoppingItem(personId, draftId, draftItemId, patch = {}) {
-    return this.call("update_shopping_item", {
+  updateShoppingItem(personId, draftId, draftItemId, patch = {}, opts = {}) {
+    const payload = {
       ...(personId ? { person_id: personId } : {}),
       draft_id: draftId,
       draft_item_id: draftItemId,
-      ...patch,
-    });
+      ...(patch || {}),
+    };
+    const compact = opts?.compact !== undefined ? opts.compact : payload.compact;
+    if (compact !== undefined) {
+      payload.compact = Boolean(compact);
+    }
+    return this.call("update_shopping_item", payload);
   }
 
   addShoppingItem(personId, itemPayload) {
     return this.call("add_shopping_item", {
       ...(personId ? { person_id: personId } : {}),
-      ...itemPayload,
+      ...(itemPayload || {}),
     });
   }
 
@@ -296,19 +453,19 @@ export class CaloriesBuddyApi {
   commitShoppingDraft(personId, opts = {}) {
     return this.call("commit_shopping_draft", {
       ...(personId ? { person_id: personId } : {}),
-      ...opts,
+      ...(opts || {}),
     });
   }
 
   getTrends(personId, days = 14) {
-    return this.call("get_trends", {
+    return this.callDedup("get_trends", {
       ...(personId ? { person_id: personId } : {}),
       days,
     });
   }
 
   getWorkouts(personId) {
-    return this.call("get_workouts", {
+    return this.callDedup("get_workouts", {
       ...(personId ? { person_id: personId } : {}),
     });
   }
@@ -316,7 +473,7 @@ export class CaloriesBuddyApi {
   saveWorkoutItem(personId, itemPayload) {
     return this.call("save_workout_item", {
       ...(personId ? { person_id: personId } : {}),
-      ...itemPayload,
+      ...(itemPayload || {}),
     });
   }
 
@@ -328,9 +485,13 @@ export class CaloriesBuddyApi {
   }
 
   setTrainingDay(personId, opts = {}) {
-    return this.call("set_training_day", {
+    const payload = {
       ...(personId ? { person_id: personId } : {}),
-      ...opts,
-    });
+      ...(opts || {}),
+    };
+    const cleanDate = normalizeOptionalDate(payload.date);
+    if (cleanDate) payload.date = cleanDate;
+    else delete payload.date;
+    return this.call("set_training_day", payload);
   }
 }
