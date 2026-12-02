@@ -1,6 +1,6 @@
 # HA Calories Buddy — User & Operator Manual
 
-**Version:** `0.3.1` (*Navigable Diary, Sugars Tracking, Smart Portions, Auto-Rebalance, Wearable Activity Detection & Trends g/kg*)  
+**Version:** `0.4.0` (*Navigable Diary, Sugars Tracking, Smart Portions, Auto-Rebalance, Wearable Activity Detection & Trends g/kg*)  
 **Minimum Home Assistant:** `2026.10.0` (verified on `2026.11.3` / Python `3.14`)  
 **Languages:** English (`en`) & Italian (`it`)
 
@@ -187,7 +187,7 @@ Every night at `23:55` (and whenever you log weight manually), the coordinator p
 
 ## 7. Daily Usage: Custom Lovelace Card
 
-In standard Home Assistant Storage dashboards, the versioned module URL **`/ha_calories_buddy/frontend/0.3.1/ha-calories-buddy-card.js?v=0.3.1`** is registered automatically on startup with HTTP caching enabled (and any older resource URL such as `0.3.0` or the legacy unversioned path is migrated automatically).
+In standard Home Assistant Storage dashboards, the versioned module URL **`/ha_calories_buddy/frontend/0.4.0/ha-calories-buddy-card.js?v=0.4.0`** is registered automatically on startup with HTTP caching enabled (and any older resource URL such as `0.3.1`, `0.3.0`, or the legacy unversioned path is migrated automatically).
 
 1. Refresh your browser (`Ctrl+Shift+R` / clear mobile app cache once if upgrading).
 2. Edit a dashboard → **+ Add Card** → search **HA Calories Buddy** (or add YAML `type: custom:ha-calories-buddy-card`). In Home Assistant **Sections** dashboards, the card ships responsive grid defaults (`columns: 12`, `min_columns: 6`, `rows: 6`, `min_rows: 4`).
@@ -421,7 +421,7 @@ If your Home Assistant uses `lovelace: mode: yaml` instead of UI storage mode, a
 lovelace:
   mode: yaml
   resources:
-    - url: /ha_calories_buddy/frontend/0.3.1/ha-calories-buddy-card.js?v=0.3.1
+    - url: /ha_calories_buddy/frontend/0.4.0/ha-calories-buddy-card.js?v=0.4.0
       type: module
 ```
 
@@ -441,7 +441,7 @@ title: Calories Buddy
 ## 13. Troubleshooting & FAQ
 
 - **Custom Card shows "Custom element doesn't exist: ha-calories-buddy-card":**  
-  Hard-refresh your browser (`Ctrl+Shift+R`) or clear cache in the Home Assistant Companion app. Confirm under **Settings → Dashboards → Resources** that `/ha_calories_buddy/frontend/0.3.1/ha-calories-buddy-card.js?v=0.3.1` is listed (for YAML mode, see [Section 12](#12-lovelace-yaml-mode-setup)).
+  Hard-refresh your browser (`Ctrl+Shift+R`) or clear cache in the Home Assistant Companion app. Confirm under **Settings → Dashboards → Resources** that `/ha_calories_buddy/frontend/0.4.0/ha-calories-buddy-card.js?v=0.4.0` is listed (for YAML mode, see [Section 12](#12-lovelace-yaml-mode-setup)).
 - **Live camera barcode scanner is unavailable over plain HTTP or iOS Safari:**  
   Browsers restrict `getUserMedia` to HTTPS / `localhost`, and iOS Safari does not expose native `BarcodeDetector`. Use **Photo / Gallery Barcode** (`📸`) to snap or pick a photo—decoded locally by the bundled pure-JS Web Worker—or type/paste the EAN digits directly into the manual input.
 - **My short walk did not activate Training Day (or a wearable activity activated Training Day unexpectedly):**  

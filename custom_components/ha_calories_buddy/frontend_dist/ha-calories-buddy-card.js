@@ -1,4 +1,4 @@
-/** HA Calories Buddy Custom Lovelace Card v0.3.1 (Zero-Build Persistent Shell ES Web Component) */
+/** HA Calories Buddy Custom Lovelace Card v0.4.0 (Zero-Build Persistent Shell ES Web Component) */
 import { CaloriesBuddyApi } from "./api.js";
 import "./components/card-editor.js";
 import { createDiaryController } from "./controllers/diary-controller.js";
