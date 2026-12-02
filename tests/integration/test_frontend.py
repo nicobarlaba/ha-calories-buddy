@@ -1,4 +1,4 @@
-"""Tests for Custom Card frontend assets and Lovelace auto-registration."""
+"""Tests for Custom Card frontend assets, static JS integrity, and Lovelace auto-registration."""
 
 from __future__ import annotations
 
@@ -22,6 +22,54 @@ from custom_components.ha_calories_buddy.frontend import (
     async_register_frontend,
 )
 
+EXPECTED_FRONTEND_MODULES: tuple[str, ...] = (
+    "ha-calories-buddy-card.js",
+    "api.js",
+    "styles.js",
+    "utils.js",
+    "i18n/index.js",
+    "i18n/en.js",
+    "i18n/it.js",
+    "components/barcode-decoder.js",
+    "components/barcode-scanner.js",
+    "components/barcode-worker.js",
+    "components/card-editor.js",
+    "components/food-picker.js",
+    "components/modal.js",
+    "components/quick-log-bar.js",
+    "controllers/auxiliary-controller.js",
+    "controllers/diary-controller.js",
+    "controllers/plan-controller.js",
+    "controllers/vault-controller.js",
+    "views/diary-view.js",
+    "views/plan-view.js",
+    "views/preferences-view.js",
+    "views/recipes-subview.js",
+    "views/shopping-view.js",
+    "views/trends-view.js",
+    "views/vault-view.js",
+    "views/workouts-subview.js",
+)
+
+_REGEX_PREV_KEYWORDS = frozenset(
+    {
+        "return",
+        "case",
+        "throw",
+        "in",
+        "of",
+        "typeof",
+        "void",
+        "delete",
+        "new",
+        "yield",
+        "await",
+        "else",
+        "do",
+    }
+)
+_REGEX_PREV_CHARS = frozenset("([{:;,=?&|!^~+-*%<>")
+
 
 def _extract_i18n_keys(source: str) -> list[str]:
     """Extract top-level string dictionary keys from a JS i18n export module."""
@@ -43,8 +91,365 @@ def _extract_placeholders(text: str) -> list[str]:
     return sorted(re.findall(r"\{([a-zA-Z0-9_]+)\}", text))
 
 
-def test_frontend_bundle_files_and_exports_exist() -> None:
-    """Verify modular ES frontend files exist with expected custom element hooks and v0.3.1 exports."""
+def _scan_js_module(source: str, rel_path: str) -> str:
+    """Validate JS lexical/bracket/quote/template balance and return comment-stripped source.
+
+    Handles single/double quotes, line/block comments, regex literals, and arbitrarily
+    nested `${ ... }` template literal expressions in pure Python.
+    """
+    n = len(source)
+    i = 0
+    line = 1
+    code_chars: list[str] = []
+    bracket_stack: list[tuple[str, int]] = []
+    # Each entry records the bracket_stack depth when entering `${ ... }` inside a template.
+    template_expr_depths: list[int] = []
+    in_template = False
+    prev_sig_kind = "start"  # "start" | "punct" | "keyword" | "value"
+    prev_sig_val = ""
+
+    def _can_start_regex() -> bool:
+        if prev_sig_kind in ("start", "keyword"):
+            return True
+        if prev_sig_kind == "punct":
+            return prev_sig_val in _REGEX_PREV_CHARS
+        return False
+
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+
+        if in_template:
+            if ch == "\\":
+                assert i + 1 < n, f"{rel_path}:{line}: dangling escape in template literal"
+                code_chars.append(ch)
+                code_chars.append(source[i + 1])
+                if source[i + 1] == "\n":
+                    line += 1
+                i += 2
+                continue
+            if ch == "`":
+                code_chars.append(ch)
+                in_template = False
+                prev_sig_kind = "value"
+                prev_sig_val = "`"
+                i += 1
+                continue
+            if ch == "$" and nxt == "{":
+                code_chars.append("${")
+                template_expr_depths.append(len(bracket_stack))
+                bracket_stack.append(("${", line))
+                in_template = False
+                prev_sig_kind = "punct"
+                prev_sig_val = "{"
+                i += 2
+                continue
+            if ch == "\n":
+                line += 1
+            code_chars.append(ch)
+            i += 1
+            continue
+
+        # Line comment
+        if ch == "/" and nxt == "/":
+            i += 2
+            while i < n and source[i] != "\n":
+                i += 1
+            continue
+
+        # Block comment
+        if ch == "/" and nxt == "*":
+            start_line = line
+            i += 2
+            closed = False
+            while i + 1 < n:
+                if source[i] == "\n":
+                    line += 1
+                    code_chars.append("\n")
+                if source[i] == "*" and source[i + 1] == "/":
+                    i += 2
+                    closed = True
+                    break
+                i += 1
+            assert closed, f"{rel_path}:{start_line}: unterminated block comment"
+            code_chars.append(" ")
+            continue
+
+        # String literals
+        if ch in ("'", '"'):
+            quote = ch
+            start_line = line
+            code_chars.append(ch)
+            i += 1
+            closed = False
+            while i < n:
+                c = source[i]
+                if c == "\\":
+                    assert i + 1 < n, f"{rel_path}:{start_line}: dangling escape in string"
+                    code_chars.append(c)
+                    code_chars.append(source[i + 1])
+                    if source[i + 1] == "\n":
+                        line += 1
+                    i += 2
+                    continue
+                if c == "\n":
+                    raise AssertionError(
+                        f"{rel_path}:{start_line}: unescaped newline in {quote} string"
+                    )
+                code_chars.append(c)
+                i += 1
+                if c == quote:
+                    closed = True
+                    break
+            assert closed, f"{rel_path}:{start_line}: unterminated {quote} string"
+            prev_sig_kind = "value"
+            prev_sig_val = quote
+            continue
+
+        # Template literal start
+        if ch == "`":
+            code_chars.append(ch)
+            in_template = True
+            i += 1
+            continue
+
+        # Regex literal vs division operator
+        if ch == "/" and _can_start_regex():
+            start_line = line
+            code_chars.append(ch)
+            i += 1
+            in_char_class = False
+            closed = False
+            while i < n:
+                c = source[i]
+                if c == "\\":
+                    assert i + 1 < n, f"{rel_path}:{start_line}: dangling escape in regex"
+                    code_chars.append(c)
+                    code_chars.append(source[i + 1])
+                    i += 2
+                    continue
+                if c == "\n":
+                    raise AssertionError(
+                        f"{rel_path}:{start_line}: unterminated regex literal"
+                    )
+                if c == "[" and not in_char_class:
+                    in_char_class = True
+                elif c == "]" and in_char_class:
+                    in_char_class = False
+                elif c == "/" and not in_char_class:
+                    code_chars.append(c)
+                    i += 1
+                    while i < n and source[i].isalpha():
+                        code_chars.append(source[i])
+                        i += 1
+                    closed = True
+                    break
+                code_chars.append(c)
+                i += 1
+            assert closed, f"{rel_path}:{start_line}: unterminated regex literal"
+            prev_sig_kind = "value"
+            prev_sig_val = "/"
+            continue
+
+        # Identifiers / keywords
+        if ch.isalpha() or ch in ("_", "$"):
+            start = i
+            while i < n and (source[i].isalnum() or source[i] in ("_", "$")):
+                i += 1
+            word = source[start:i]
+            code_chars.append(word)
+            if word in _REGEX_PREV_KEYWORDS:
+                prev_sig_kind = "keyword"
+            else:
+                prev_sig_kind = "value"
+            prev_sig_val = word
+            continue
+
+        # Numbers
+        if ch.isdigit():
+            start = i
+            while i < n and (source[i].isalnum() or source[i] in (".", "_")):
+                i += 1
+            num = source[start:i]
+            code_chars.append(num)
+            prev_sig_kind = "value"
+            prev_sig_val = num
+            continue
+
+        # Whitespace
+        if ch.isspace():
+            if ch == "\n":
+                line += 1
+            code_chars.append(ch)
+            i += 1
+            continue
+
+        # Brackets & punctuation
+        code_chars.append(ch)
+        if ch in ("(", "[", "{"):
+            bracket_stack.append((ch, line))
+            prev_sig_kind = "punct"
+            prev_sig_val = ch
+        elif ch in (")", "]", "}"):
+            assert bracket_stack, f"{rel_path}:{line}: unexpected closing '{ch}'"
+            opener, open_line = bracket_stack.pop()
+            if ch == "}" and opener == "${":
+                assert template_expr_depths, (
+                    f"{rel_path}:{line}: template expression stack underflow"
+                )
+                template_expr_depths.pop()
+                in_template = True
+                prev_sig_kind = "value"
+                prev_sig_val = "}"
+            else:
+                expected = {"(": ")", "[": "]", "{": "}"}[opener]
+                assert ch == expected, (
+                    f"{rel_path}:{line}: mismatched '{ch}' for '{opener}' opened at line {open_line}"
+                )
+                prev_sig_kind = "value" if ch in (")", "]") else "punct"
+                prev_sig_val = ch
+        else:
+            prev_sig_kind = "punct"
+            prev_sig_val = ch
+        i += 1
+
+    assert not in_template, f"{rel_path}: unterminated template literal at EOF"
+    assert not template_expr_depths, f"{rel_path}: unclosed template interpolation at EOF"
+    assert not bracket_stack, (
+        f"{rel_path}: unclosed brackets at EOF: {bracket_stack}"
+    )
+    return "".join(code_chars)
+
+
+def _extract_exports(stripped_source: str) -> set[str]:
+    """Extract all exported symbol names from a comment-stripped ES module."""
+    exports: set[str] = set()
+    for match in re.finditer(
+        r"\bexport\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z_$][A-Za-z0-9_$]*)",
+        stripped_source,
+    ):
+        exports.add(match.group(1))
+    for match in re.finditer(
+        r"\bexport\s*\{([^}]*)\}", stripped_source, re.DOTALL
+    ):
+        for part in match.group(1).split(","):
+            item = part.strip()
+            if not item:
+                continue
+            as_match = re.match(
+                r"^([A-Za-z_$][A-Za-z0-9_$]*)\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)$",
+                item,
+            )
+            if as_match:
+                exports.add(as_match.group(2))
+            else:
+                exports.add(item)
+    return exports
+
+
+def _extract_static_import_specifiers(stripped_source: str) -> list[str]:
+    """Extract all static ES module import/re-export relative specifiers."""
+    specs: list[str] = []
+    # `import ... from "..."` and `export ... from "..."`
+    for match in re.finditer(
+        r"\b(?:import|export)\s+(?:[^;\"'`]*?\s+from\s+)?[\"'](\.[^\"']+)[\"']",
+        stripped_source,
+        re.DOTALL,
+    ):
+        specs.append(match.group(1))
+    return specs
+
+
+def _extract_named_static_imports(stripped_source: str) -> list[tuple[list[str], str]]:
+    """Return `(imported_symbol_names, module_specifier)` pairs for static named imports."""
+    results: list[tuple[list[str], str]] = []
+    for match in re.finditer(
+        r"\bimport\s*\{([^}]*)\}\s*from\s*[\"'](\.[^\"']+)[\"']",
+        stripped_source,
+        re.DOTALL,
+    ):
+        names: list[str] = []
+        for raw_part in match.group(1).split(","):
+            part = raw_part.strip()
+            if not part:
+                continue
+            as_match = re.match(
+                r"^([A-Za-z_$][A-Za-z0-9_$]*)\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*$",
+                part,
+            )
+            names.append(as_match.group(1) if as_match else part)
+        results.append((names, match.group(2)))
+    return results
+
+
+def _extract_dynamic_imports(stripped_source: str) -> list[str]:
+    """Extract all relative `import("...")` specifiers."""
+    return re.findall(
+        r"\bimport\s*\(\s*[\"'](\.[^\"']+)[\"']\s*\)",
+        stripped_source,
+        re.DOTALL,
+    )
+
+
+def _extract_destructured_dynamic_imports(
+    stripped_source: str,
+) -> list[tuple[list[str], str]]:
+    """Return `(destructured_symbol_names, specifier)` pairs for `const { ... } = await import(...)`."""
+    results: list[tuple[list[str], str]] = []
+    for match in re.finditer(
+        r"\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*await\s+import\s*\(\s*[\"'](\.[^\"']+)[\"']\s*\)",
+        stripped_source,
+        re.DOTALL,
+    ):
+        names: list[str] = []
+        for raw_part in match.group(1).split(","):
+            part = raw_part.strip()
+            if not part:
+                continue
+            alias_match = re.match(r"^([A-Za-z_$][A-Za-z0-9_$]*)\s*:", part)
+            names.append(alias_match.group(1) if alias_match else part.split("=")[0].strip())
+        results.append((names, match.group(2)))
+    return results
+
+
+def _extract_meta_urls(stripped_source: str) -> list[str]:
+    """Extract relative paths from `new URL("...", import.meta.url)`."""
+    return re.findall(
+        r"\bnew\s+URL\s*\(\s*[\"'](\.[^\"']+)[\"']\s*,\s*import\.meta\.url\s*\)",
+        stripped_source,
+        re.DOTALL,
+    )
+
+
+def _resolve_module_path(from_file: Path, specifier: str) -> Path:
+    """Resolve a relative ES specifier and verify it stays inside FRONTEND_DIR."""
+    root = Path(FRONTEND_DIR).resolve()
+    target = (from_file.parent / specifier).resolve()
+    assert target.is_relative_to(root), (
+        f"{from_file.name}: import '{specifier}' escapes frontend_dist"
+    )
+    assert target.is_file(), (
+        f"{from_file.relative_to(root)}: unresolved module path '{specifier}' -> {target}"
+    )
+    return target
+
+
+def _load_all_frontend_modules() -> dict[str, tuple[Path, str, str]]:
+    """Load, lexically verify, and return `{rel_path: (path, raw, stripped)}` for all JS modules."""
+    root = Path(FRONTEND_DIR).resolve()
+    modules: dict[str, tuple[Path, str, str]] = {}
+    for rel in EXPECTED_FRONTEND_MODULES:
+        path = root / rel
+        assert path.is_file(), f"Missing frontend module: {path}"
+        raw = path.read_text(encoding="utf-8")
+        assert len(raw.strip()) > 0, f"Empty frontend module: {rel}"
+        stripped = _scan_js_module(raw, rel)
+        modules[rel] = (path, raw, stripped)
+    return modules
+
+
+def test_frontend_inventory_and_brand_assets() -> None:
+    """Verify exact 26-module frontend inventory, absence of legacy today-view.js, and brand assets."""
     assert VERSION == "0.3.1"
     assert FRONTEND_LEGACY_URL_BASE == "/ha_calories_buddy/frontend"
     assert FRONTEND_URL_BASE == f"/ha_calories_buddy/frontend/{VERSION}"
@@ -53,31 +458,20 @@ def test_frontend_bundle_files_and_exports_exist() -> None:
         == f"{FRONTEND_URL_BASE}/{FRONTEND_CARD_FILENAME}?v={VERSION}"
     )
     assert FRONTEND_CARD_URL.endswith("?v=0.3.1")
-    expected_files = [
-        "ha-calories-buddy-card.js",
-        "api.js",
-        "styles.js",
-        "utils.js",
-        "i18n/index.js",
-        "i18n/en.js",
-        "i18n/it.js",
-        "components/quick-log-bar.js",
-        "components/barcode-decoder.js",
-        "components/barcode-scanner.js",
-        "views/today-view.js",
-        "views/plan-view.js",
-        "views/shopping-view.js",
-        "views/workouts-subview.js",
-        "views/trends-view.js",
-        "views/vault-view.js",
-        "views/recipes-subview.js",
-        "views/preferences-view.js",
-    ]
-    for rel in expected_files:
-        path = Path(FRONTEND_DIR) / rel
-        assert path.is_file(), f"Missing frontend module: {path}"
-        content = path.read_text(encoding="utf-8")
-        assert len(content.strip()) > 0
+
+    root = Path(FRONTEND_DIR).resolve()
+    assert not (root / "views/today-view.js").exists(), (
+        "Obsolete views/today-view.js must be deleted in Stage 4C"
+    )
+
+    discovered = {
+        p.relative_to(root).as_posix() for p in root.rglob("*.js") if p.is_file()
+    }
+    expected = set(EXPECTED_FRONTEND_MODULES)
+    assert discovered == expected, (
+        f"Frontend JS inventory mismatch: extra={sorted(discovered - expected)} "
+        f"missing={sorted(expected - discovered)}"
+    )
 
     brand_dir = Path(FRONTEND_DIR).parent / "brand"
     for png in (
@@ -92,74 +486,108 @@ def test_frontend_bundle_files_and_exports_exist() -> None:
         assert png_path.is_file(), f"Missing brand asset: {png_path}"
         assert png_path.stat().st_size > 100
 
-    entry_js = (Path(FRONTEND_DIR) / "ha-calories-buddy-card.js").read_text(
-        encoding="utf-8"
-    )
-    assert "ha-calories-buddy-card" in entry_js
-    assert "ha-calories-buddy-card-editor" in entry_js
-    assert "window.customCards" in entry_js
-    assert "adoptedStyleSheets" in entry_js
-    assert "new CSSStyleSheet()" in entry_js
-    assert "queueMicrotask" in entry_js
-    assert "_watchedEntityIds" in entry_js
-    assert "_isUserEditing" in entry_js
-    assert 'id="card-root"' in entry_js
-    assert 'id="barcode-modal-host"' in entry_js
 
-    api_js = (Path(FRONTEND_DIR) / "api.js").read_text(encoding="utf-8")
-    assert "deleteMealFeedback(" in api_js
-    assert '"delete_meal_feedback"' in api_js
-    assert "_inflight" in api_js
-    assert "overrideFood(" in api_js
-    assert '"override_food"' in api_js
-    assert "getRecipe(" in api_js
-    assert '"get_recipe"' in api_js
+def test_frontend_module_graph_exports_and_syntax() -> None:
+    """Verify JS lexical balance, zero console.log, import/URL resolution, and named exports across all modules."""
+    modules = _load_all_frontend_modules()
+    root = Path(FRONTEND_DIR).resolve()
 
-    scanner_js = (Path(FRONTEND_DIR) / "components/barcode-scanner.js").read_text(
-        encoding="utf-8"
-    )
-    assert "destroy: closeModal" in scanner_js
-    assert "visibilitychange" in scanner_js
-    assert "width: { ideal: 1280 }" in scanner_js
-    assert "height: { ideal: 720 }" in scanner_js
+    exports_by_rel = {
+        rel: _extract_exports(stripped) for rel, (_, _, stripped) in modules.items()
+    }
 
-    decoder_js = (Path(FRONTEND_DIR) / "components/barcode-decoder.js").read_text(
-        encoding="utf-8"
-    )
-    assert "export async function decodeBarcodeFromImageSource" in decoder_js
-    assert "export function validateEanCheckDigit" in decoder_js
+    total_meta_urls = 0
+    for rel, (path, _raw, stripped) in modules.items():
+        assert "console.log(" not in stripped, f"console.log( forbidden in {rel}"
 
-    utils_js = (Path(FRONTEND_DIR) / "utils.js").read_text(encoding="utf-8")
-    assert "export function isRecipeItem" in utils_js
-    assert "export function renderRecipeBadge" in utils_js
-    assert "export function getUnitOptionsForFood" in utils_js
-    assert "export function getDefaultUnitAndQty" in utils_js
-    assert "export function wireTwoTapConfirm" in utils_js
-    assert "dataset.armed" in utils_js
-    assert "scodella" not in utils_js
+        for spec in _extract_static_import_specifiers(stripped):
+            _resolve_module_path(path, spec)
 
-    for view_rel in (
-        "views/preferences-view.js",
-        "views/recipes-subview.js",
-        "views/workouts-subview.js",
-        "views/plan-view.js",
-    ):
-        view_js = (Path(FRONTEND_DIR) / view_rel).read_text(encoding="utf-8")
-        assert (
-            "wireTwoTapConfirm" in view_js or "dataset.armed" in view_js
-        ), f"Missing 2-tap confirm in {view_rel}"
-        assert "confirm_delete_btn" in view_js, f"Missing confirm i18n key in {view_rel}"
+        for spec in _extract_dynamic_imports(stripped):
+            _resolve_module_path(path, spec)
 
-    i18n_index_js = (Path(FRONTEND_DIR) / "i18n/index.js").read_text(encoding="utf-8")
-    assert not re.search(
-        r"^\s*import\b.*(?:en|it)\.js", i18n_index_js, re.MULTILINE
+        meta_urls = _extract_meta_urls(stripped)
+        total_meta_urls += len(meta_urls)
+        for spec in meta_urls:
+            _resolve_module_path(path, spec)
+
+        for names, spec in _extract_named_static_imports(stripped):
+            target_rel = _resolve_module_path(path, spec).relative_to(root).as_posix()
+            target_exports = exports_by_rel[target_rel]
+            missing = [name for name in names if name not in target_exports]
+            assert not missing, (
+                f"{rel} imports missing symbol(s) {missing} from {target_rel} "
+                f"(available: {sorted(target_exports)})"
+            )
+
+        for names, spec in _extract_destructured_dynamic_imports(stripped):
+            target_rel = _resolve_module_path(path, spec).relative_to(root).as_posix()
+            target_exports = exports_by_rel[target_rel]
+            missing = [name for name in names if name not in target_exports]
+            assert not missing, (
+                f"{rel} dynamically destructures missing symbol(s) {missing} from {target_rel}"
+            )
+
+    assert total_meta_urls >= 1, "Expected at least one new URL(..., import.meta.url) worker reference"
+
+
+def test_frontend_lazy_load_contracts() -> None:
+    """Verify eager vs lazy dynamic import boundaries across shell, i18n, and controllers."""
+    modules = _load_all_frontend_modules()
+
+    shell_stripped = modules["ha-calories-buddy-card.js"][2]
+    shell_static = set(_extract_static_import_specifiers(shell_stripped))
+    shell_dynamic = set(_extract_dynamic_imports(shell_stripped))
+    assert shell_static == {
+        "./api.js",
+        "./components/card-editor.js",
+        "./controllers/diary-controller.js",
+        "./i18n/index.js",
+        "./styles.js",
+        "./utils.js",
+    }, f"Unexpected eager static imports in shell: {sorted(shell_static)}"
+    assert {
+        "./controllers/plan-controller.js",
+        "./controllers/vault-controller.js",
+        "./controllers/auxiliary-controller.js",
+        "./components/barcode-scanner.js",
+    }.issubset(shell_dynamic)
+
+    i18n_stripped = modules["i18n/index.js"][2]
+    assert not any(
+        spec.endswith(("en.js", "it.js"))
+        for spec in _extract_static_import_specifiers(i18n_stripped)
     ), "i18n/index.js must lazy-load en.js and it.js without static imports"
-    assert "export function ensureLanguageLoaded" in i18n_index_js
-    assert 'import("./en.js")' in i18n_index_js
-    assert 'import("./it.js")' in i18n_index_js
+    assert "export function ensureLanguageLoaded" in i18n_stripped
+    assert {"./en.js", "./it.js"}.issubset(set(_extract_dynamic_imports(i18n_stripped)))
 
-    en_js = (Path(FRONTEND_DIR) / "i18n/en.js").read_text(encoding="utf-8")
-    it_js = (Path(FRONTEND_DIR) / "i18n/it.js").read_text(encoding="utf-8")
+    for mod_rel in ("controllers/plan-controller.js", "views/plan-view.js"):
+        specs = _extract_static_import_specifiers(modules[mod_rel][2])
+        assert not any("workouts-subview.js" in s for s in specs), (
+            f"{mod_rel} must lazy-load workouts-subview.js"
+        )
+
+    for mod_rel in ("controllers/vault-controller.js", "views/vault-view.js"):
+        specs = _extract_static_import_specifiers(modules[mod_rel][2])
+        assert not any("recipes-subview.js" in s for s in specs), (
+            f"{mod_rel} must lazy-load recipes-subview.js"
+        )
+
+    aux_specs = _extract_static_import_specifiers(
+        modules["controllers/auxiliary-controller.js"][2]
+    )
+    for lazy_view in ("shopping-view.js", "trends-view.js", "preferences-view.js"):
+        assert not any(lazy_view in s for s in aux_specs), (
+            f"controllers/auxiliary-controller.js must lazy-load {lazy_view}"
+        )
+
+
+def test_frontend_i18n_parity_and_callsite_keys() -> None:
+    """Verify 100% EN/IT key parity, placeholder parity, and static t(..., 'key') resolution."""
+    modules = _load_all_frontend_modules()
+    en_js = modules["i18n/en.js"][1]
+    it_js = modules["i18n/it.js"][1]
+
     en_keys = _extract_i18n_keys(en_js)
     it_keys = _extract_i18n_keys(it_js)
     assert len(en_keys) == len(set(en_keys)), "Duplicate keys found in i18n/en.js"
@@ -168,18 +596,26 @@ def test_frontend_bundle_files_and_exports_exist() -> None:
         f"i18n key mismatch: only_en={set(en_keys) - set(it_keys)} "
         f"only_it={set(it_keys) - set(en_keys)}"
     )
+
     en_entries = _extract_i18n_entries(en_js)
     it_entries = _extract_i18n_entries(it_js)
     assert set(en_entries) == set(en_keys), "Failed to parse all i18n/en.js entries"
     assert set(it_entries) == set(it_keys), "Failed to parse all i18n/it.js entries"
+
     placeholder_mismatches = {
-        key: (_extract_placeholders(en_entries[key]), _extract_placeholders(it_entries[key]))
+        key: (
+            _extract_placeholders(en_entries[key]),
+            _extract_placeholders(it_entries[key]),
+        )
         for key in en_keys
-        if _extract_placeholders(en_entries[key]) != _extract_placeholders(it_entries[key])
+        if _extract_placeholders(en_entries[key])
+        != _extract_placeholders(it_entries[key])
     }
     assert not placeholder_mismatches, (
         f"i18n placeholder mismatch between en.js and it.js: {placeholder_mismatches}"
     )
+
+    valid_keys = set(en_keys)
     for key in (
         "tab_diary",
         "training_source_activity",
@@ -193,8 +629,178 @@ def test_frontend_bundle_files_and_exports_exist() -> None:
         "confirm_delete_btn",
         "feedback_saved_toast",
         "feedback_deleted_toast",
+        "dismiss_error_label",
+        "select_person_label",
     ):
-        assert key in en_keys and key in it_keys
+        assert key in valid_keys
+
+    # Verify every static literal t(<langExpr>, "<key>") call across ALL frontend modules
+    t_call_re = re.compile(
+        r"(?<![A-Za-z0-9_.$])t\s*\(\s*[^,()]+(?:\([^()]*\))?\s*,\s*[\"']([a-zA-Z0-9_]+)[\"']",
+        re.DOTALL,
+    )
+    missing_by_file: dict[str, list[str]] = {}
+    for rel, (_, _, stripped) in modules.items():
+        if rel in ("i18n/en.js", "i18n/it.js"):
+            continue
+        unknown = sorted(
+            {
+                key
+                for key in t_call_re.findall(stripped)
+                if key not in valid_keys
+            }
+        )
+        if unknown:
+            missing_by_file[rel] = unknown
+    assert not missing_by_file, (
+        f"Unknown i18n keys referenced via t(...): {missing_by_file}"
+    )
+
+
+def test_frontend_architecture_a11y_css_and_feature_guards() -> None:
+    """Verify persistent shell, host facade, a11y, CSS container/touch, barcode, and unit guards."""
+    modules = _load_all_frontend_modules()
+
+    entry_js = modules["ha-calories-buddy-card.js"][2]
+    for token in (
+        "ha-calories-buddy-card",
+        "ha-calories-buddy-card-editor",
+        "window.customCards",
+        "getGridOptions",
+        "getCardSize",
+        "adoptedStyleSheets",
+        "new CSSStyleSheet()",
+        "queueMicrotask",
+        "_watchedEntityIds",
+        "_isUserEditing",
+        "Promise.all",
+        'id="card-root"',
+        'id="modal-host"',
+        'role="tablist"',
+        'role="tab"',
+        'role="tabpanel"',
+        'role="progressbar"',
+        'role="alert"',
+        'role="status"',
+        'aria-selected',
+        'aria-controls="view-host"',
+    ):
+        assert token in entry_js, f"Missing shell token {token!r} in ha-calories-buddy-card.js"
+
+    # #modal-host MUST live outside </ha-card> so container-type: inline-size never traps fixed modals
+    assert entry_js.index('id="modal-host"') > entry_js.index("</ha-card>"), (
+        "#modal-host must be placed outside </ha-card>"
+    )
+
+    # All 23 locked host facade methods
+    for facade_method in (
+        "getApi:",
+        "getPersonId:",
+        "getPersons:",
+        "getDashboard:",
+        "setDashboard:",
+        "getLanguage:",
+        "getModalHost:",
+        "isBusy:",
+        "setActiveModal:",
+        "withBusy:",
+        "showToast:",
+        "showUndoToast:",
+        "setError:",
+        "requestViewRender:",
+        "requestShellPatch:",
+        "markDirty:",
+        "reloadDashboard:",
+        "reloadActiveTab:",
+        "flushPendingLiveRefresh:",
+        "openBarcodeScanner:",
+        "nextReqSeq:",
+        "isCurrentReq:",
+        "navigateTab:",
+    ):
+        assert facade_method in entry_js, (
+            f"Missing host facade method {facade_method!r} in ha-calories-buddy-card.js"
+        )
+
+    modal_js = modules["components/modal.js"][2]
+    assert 'role="dialog"' in modal_js or ('"role"' in modal_js and '"dialog"' in modal_js)
+    assert "aria-modal" in modal_js
+
+    styles_js = modules["styles.js"][1]
+    for css_token in (
+        "container-type: inline-size",
+        "@container",
+        ":focus-visible",
+        "@media (pointer: coarse)",
+    ):
+        assert css_token in styles_js, f"Missing CSS guard {css_token!r} in styles.js"
+
+    api_js = modules["api.js"][2]
+    for api_token in (
+        "deleteMealFeedback(",
+        '"delete_meal_feedback"',
+        "_inflight",
+        "overrideFood(",
+        '"override_food"',
+        "getRecipe(",
+        '"get_recipe"',
+    ):
+        assert api_token in api_js, f"Missing API token {api_token!r} in api.js"
+
+    utils_js = modules["utils.js"][2]
+    for util_token in (
+        "export function isRecipeItem",
+        "export function renderRecipeBadge",
+        "export function getUnitOptionsForFood",
+        "export function getDefaultUnitAndQty",
+        "export function wireTwoTapConfirm",
+        "dataset.armed",
+    ):
+        assert util_token in utils_js, f"Missing utils token {util_token!r}"
+    assert "scodella" not in utils_js.lower()
+    other_match = re.search(
+        r"CATEGORY_UNIT_DEFAULTS_G\s*=\s*\{.*?other\s*:\s*\{([^}]*)\}",
+        utils_js,
+        re.DOTALL,
+    )
+    assert other_match is not None, "CATEGORY_UNIT_DEFAULTS_G.other missing in utils.js"
+    assert not re.search(r'["\']?serving["\']?\s*:\s*100\b', other_match.group(1)), (
+        "CATEGORY_UNIT_DEFAULTS_G.other must not contain serving: 100"
+    )
+
+    for view_rel in (
+        "views/preferences-view.js",
+        "views/recipes-subview.js",
+        "views/workouts-subview.js",
+        "views/plan-view.js",
+    ):
+        view_js = modules[view_rel][2]
+        assert (
+            "wireTwoTapConfirm" in view_js or "dataset.armed" in view_js
+        ), f"Missing 2-tap confirm in {view_rel}"
+        assert "confirm_delete_btn" in view_js, (
+            f"Missing confirm_delete_btn i18n key in {view_rel}"
+        )
+
+    decoder_js = modules["components/barcode-decoder.js"][2]
+    assert "export async function decodeBarcodeFromImageSource" in decoder_js
+    assert "export function validateEanCheckDigit" in decoder_js
+    assert "BarcodeDetector" in decoder_js
+    assert "canvas.width = 0" in decoder_js
+    assert "new Worker(" in decoder_js
+    assert "barcode-worker.js" in decoder_js
+    decode_body = decoder_js[
+        decoder_js.index("export async function decodeBarcodeFromImageSource") :
+    ]
+    assert decode_body.index("detectWithNativeBarcodeDetector") < decode_body.index(
+        "extractRgba"
+    ), "BarcodeDetector fast-path must run before canvas RGBA extraction"
+
+    scanner_js = modules["components/barcode-scanner.js"][2]
+    assert "destroy: closeModal" in scanner_js
+    assert "visibilitychange" in scanner_js
+    assert "width: { ideal: 1280 }" in scanner_js
+    assert "height: { ideal: 720 }" in scanner_js
 
 
 async def test_async_register_frontend_registers_static_and_lovelace_resource(
