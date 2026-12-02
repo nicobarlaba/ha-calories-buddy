@@ -1211,6 +1211,7 @@ export function createDiaryController(host) {
         },
         {
           api: host.getApi(),
+          isBusy: () => host.isBusy(),
           getModalHost: () => host.getModalHost(),
           setActiveModal: (modalHandle) => host.setActiveModal(modalHandle),
           onLogText: (text, slot) => handleLogText(text, slot),

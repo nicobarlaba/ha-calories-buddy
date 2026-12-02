@@ -230,12 +230,13 @@ export function renderQuickLogBar(container, state = {}, callbacks = {}) {
           id="quick-text-input"
           placeholder="${escapeHtml(t(language, "quick_input_placeholder"))}"
           aria-label="${escapeHtml(t(language, "quick_input_placeholder"))}"
+          ${llmEnabled ? "data-mutation-btn" : ""}
           ${!llmEnabled || busy ? "disabled" : ""}
         />
         <button
           type="button"
           id="quick-ai-btn"
-          data-mutation-btn
+          ${llmEnabled ? "data-mutation-btn" : ""}
           ${!llmEnabled || busy ? "disabled" : ""}
         >
           ${escapeHtml(t(language, "log_ai_btn"))}
@@ -281,6 +282,7 @@ export function renderQuickLogBar(container, state = {}, callbacks = {}) {
 
   const rootEl = container.querySelector(".quick-bar");
   const input = container.querySelector("#quick-text-input");
+  const aiBtn = container.querySelector("#quick-ai-btn");
   const errorEl = container.querySelector("#quick-text-error");
 
   if (input && quickTextDraft) {
@@ -300,7 +302,11 @@ export function renderQuickLogBar(container, state = {}, callbacks = {}) {
   };
 
   const submitAi = () => {
-    if (destroyed || !llmEnabled || busy) return;
+    const isCurrentlyBusy =
+      typeof callbacks.isBusy === "function"
+        ? Boolean(callbacks.isBusy())
+        : Boolean(input?.disabled || aiBtn?.disabled);
+    if (destroyed || !llmEnabled || isCurrentlyBusy) return;
     const val = (input?.value || "").trim();
     if (!val) {
       setValidationError(t(language, "validation_required"));

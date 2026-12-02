@@ -8,6 +8,7 @@ export const CARD_STYLES = `
   }
   :host {
     display: block;
+    width: 100%;
     font-family: var(--paper-font-body1_-_font-family, inherit);
     color: var(--primary-text-color);
     --macro-protein: #42a5f5;
@@ -22,6 +23,9 @@ export const CARD_STYLES = `
     --cb-fiber: var(--macro-fiber);
     --cb-sugars: var(--macro-sugars);
     --cb-kcal: var(--macro-kcal);
+  }
+  #card-root {
+    width: 100%;
   }
   ha-card {
     position: relative;
@@ -1316,6 +1320,11 @@ export const CARD_STYLES = `
       gap: 3px;
     }
   }
+  @media (max-width: 480px) {
+    ha-card {
+      padding: 12px;
+    }
+  }
   @media (pointer: coarse) {
     button,
     .chip-btn,
@@ -1327,6 +1336,9 @@ export const CARD_STYLES = `
     .modal-close-btn {
       min-height: 44px;
       min-width: 44px;
+    }
+    .workout-day-cell {
+      min-width: 0;
     }
     .meal-actions,
     .quick-actions,

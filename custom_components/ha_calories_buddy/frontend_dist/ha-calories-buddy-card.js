@@ -291,7 +291,7 @@ class HaCaloriesBuddyCard extends HTMLElement {
   }
 
   getCardSize() { return 7; }
-  getGridOptions() { return { columns: 12, min_columns: 6, rows: 6, min_rows: 4 }; }
+  getGridOptions() { return { columns: 12, min_columns: 6, rows: "auto", min_rows: 4 }; }
   static getConfigElement() { return document.createElement("ha-calories-buddy-card-editor"); }
   static getStubConfig() { return { title: "Calories Buddy" }; }
 
@@ -790,6 +790,7 @@ class HaCaloriesBuddyCard extends HTMLElement {
     this._els.refreshBtn.disabled = busy;
     this._els.trainingBtn.disabled = busy;
     for (const btn of this._els.viewHost.querySelectorAll("[data-mutation-btn]")) btn.disabled = busy;
+    for (const btn of this._els.modalHost.querySelectorAll("[data-mutation-btn]")) btn.disabled = busy;
   }
 
   _patchHeader() {

@@ -396,7 +396,8 @@ function renderDateHeader(activeDate, todayIso, isToday, busy, lang) {
   } else if (isYesterday) {
     displayLabel = `${t(lang, "diary_yesterday_label")} · ${shortDate}`;
   }
-  const nextDisabled = isToday || activeDate >= todayIso || busy;
+  const canGoNext = !isToday && activeDate < todayIso;
+  const nextDisabled = !canGoNext || busy;
 
   return `
     <div class="diary-date-bar">
@@ -406,6 +407,7 @@ function renderDateHeader(activeDate, todayIso, isToday, busy, lang) {
         data-action="prev-day"
         aria-label="${escapeHtml(t(lang, "diary_prev_day"))}"
         title="${escapeHtml(t(lang, "diary_prev_day"))}"
+        data-mutation-btn
         ${busy ? "disabled" : ""}
       >◀</button>
       <div class="diary-date-center">
@@ -418,6 +420,7 @@ function renderDateHeader(activeDate, todayIso, isToday, busy, lang) {
           value="${escapeHtml(activeDate)}"
           max="${escapeHtml(todayIso)}"
           aria-label="${escapeHtml(t(lang, "diary_pick_date"))}"
+          data-mutation-btn
           ${busy ? "disabled" : ""}
         />
         ${
@@ -426,6 +429,7 @@ function renderDateHeader(activeDate, todayIso, isToday, busy, lang) {
                  type="button"
                  class="chip-btn active"
                  data-action="back-to-today"
+                 data-mutation-btn
                  ${busy ? "disabled" : ""}
                >${escapeHtml(t(lang, "diary_back_to_today"))}</button>`
             : ""
@@ -437,6 +441,7 @@ function renderDateHeader(activeDate, todayIso, isToday, busy, lang) {
         data-action="next-day"
         aria-label="${escapeHtml(t(lang, "diary_next_day"))}"
         title="${escapeHtml(t(lang, "diary_next_day"))}"
+        ${canGoNext ? "data-mutation-btn" : ""}
         ${nextDisabled ? "disabled" : ""}
       >▶</button>
     </div>
@@ -977,6 +982,7 @@ function renderLoggedItemRow(item, primaryLogId, foodMeta, state, lang, busy) {
           class="secondary"
           data-action="start-edit-item"
           data-item-id="${safeItemId}"
+          data-mutation-btn
           ${busy ? "disabled" : ""}
         >${escapeHtml(t(lang, "edit_btn"))}</button>
         <button
@@ -1089,6 +1095,7 @@ function renderMealGroupCard(mealOrGroup, isPending, slots, foodMeta, state, lan
           class="secondary"
           data-action="start-add-item"
           data-log-id="${safePrimaryId}"
+          data-mutation-btn
           ${busy ? "disabled" : ""}
         >${escapeHtml(t(lang, "add_item_btn"))}</button>
         <button

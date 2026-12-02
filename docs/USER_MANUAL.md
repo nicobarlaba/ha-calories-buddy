@@ -190,7 +190,7 @@ Every night at `23:55` (and whenever you log weight manually), the coordinator p
 In standard Home Assistant Storage dashboards, the versioned module URL **`/ha_calories_buddy/frontend/0.4.0/ha-calories-buddy-card.js?v=0.4.0`** is registered automatically on startup with HTTP caching enabled (and any older resource URL such as `0.3.1`, `0.3.0`, or the legacy unversioned path is migrated automatically).
 
 1. Refresh your browser (`Ctrl+Shift+R` / clear mobile app cache once if upgrading).
-2. Edit a dashboard → **+ Add Card** → search **HA Calories Buddy** (or add YAML `type: custom:ha-calories-buddy-card`). In Home Assistant **Sections** dashboards, the card ships responsive grid defaults (`columns: 12`, `min_columns: 6`, `rows: 6`, `min_rows: 4`).
+2. Edit a dashboard → **+ Add Card** → search **HA Calories Buddy** (or add YAML `type: custom:ha-calories-buddy-card`). In Home Assistant **Sections** dashboards, the card ships responsive grid defaults (`columns: 12`, `min_columns: 6`, `rows: "auto"`, `min_rows: 4`).
 3. Use the Dark-Mode-ready visual **Card Editor** to set an optional custom title or pin a specific person from the dropdown (default **Auto** detects the signed-in Home Assistant user `hass.user.id`).
 4. Navigate via the 5 main tabs (**Diary · Plan · Shop · Vault · Trends**) and the header **`⚙️`** icon button for **Preferences**, alongside the header **Training Day** chip (showing the active source, including **Wearable Activity**) and **`↻`** refresh button.
 

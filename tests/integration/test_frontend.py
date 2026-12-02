@@ -872,3 +872,113 @@ async def test_async_register_frontend_registers_static_and_lovelace_resource(
         "res_old_ver",
         {"res_type": "module", "url": FRONTEND_CARD_URL},
     )
+
+
+def _extract_html_open_tags(js_source: str, tags: tuple[str, ...]) -> list[str]:
+    """Extract HTML start tags from JS template literals without splitting on `=>` inside `${...}`."""
+    pattern = re.compile(rf"<(?:{'|'.join(tags)})\b")
+    extracted: list[str] = []
+    pos = 0
+    length = len(js_source)
+    while pos < length:
+        match = pattern.search(js_source, pos)
+        if not match:
+            break
+        start = match.start()
+        i = match.end()
+        expr_depth = 0
+        quote: str | None = None
+        while i < length:
+            ch = js_source[i]
+            nxt = js_source[i + 1] if i + 1 < length else ""
+            if quote:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if expr_depth > 0:
+                if ch in ('"', "'", "`"):
+                    quote = ch
+                elif ch == "{":
+                    expr_depth += 1
+                elif ch == "}":
+                    expr_depth -= 1
+                i += 1
+                continue
+            if ch == "$" and nxt == "{":
+                expr_depth = 1
+                i += 2
+                continue
+            if ch == '"':
+                quote = '"'
+                i += 1
+                continue
+            if ch == ">":
+                extracted.append(js_source[start : i + 1])
+                i += 1
+                break
+            i += 1
+        pos = i
+    return extracted
+
+
+def test_frontend_busy_controls_and_mobile_grid_guards() -> None:
+    """Prevent sticky disabled controls after busy renders and mobile Sections overflow."""
+    root = Path(FRONTEND_DIR).resolve()
+
+    entry_js = (root / "ha-calories-buddy-card.js").read_text(encoding="utf-8")
+    grid_match = re.search(
+        r"getGridOptions\s*\(\s*\)\s*\{([^}]*)\}", entry_js, re.DOTALL
+    )
+    assert grid_match is not None, "getGridOptions() missing in ha-calories-buddy-card.js"
+    grid_body = grid_match.group(1)
+    assert 'rows: "auto"' in grid_body or "rows: 'auto'" in grid_body, (
+        "getGridOptions() must return rows: 'auto' to prevent HA Sections overflow overlap"
+    )
+    assert not re.search(r"\brows\s*:\s*\d+\b", grid_body), (
+        "getGridOptions() must not hardcode a fixed integer rows count"
+    )
+
+    patch_busy_match = re.search(
+        r"_patchBusy\s*\(\s*\)\s*\{([^}]*)\}", entry_js, re.DOTALL
+    )
+    assert patch_busy_match is not None, "_patchBusy() missing in ha-calories-buddy-card.js"
+    patch_busy_body = patch_busy_match.group(1)
+    assert 'this._els.viewHost.querySelectorAll("[data-mutation-btn]")' in patch_busy_body
+    assert 'this._els.modalHost.querySelectorAll("[data-mutation-btn]")' in patch_busy_body
+
+    quick_bar_js = (root / "components/quick-log-bar.js").read_text(encoding="utf-8")
+    submit_match = re.search(
+        r"const submitAi\s*=\s*\(\)\s*=>\s*\{([^}]*)\}", quick_bar_js
+    )
+    assert submit_match is not None, "submitAi handler missing in quick-log-bar.js"
+    assert "callbacks.isBusy" in submit_match.group(1), (
+        "submitAi() must read live callbacks.isBusy() rather than captured render-time busy"
+    )
+    assert "if (destroyed || !llmEnabled || busy)" not in submit_match.group(1)
+
+    for rel in sorted(
+        list((root / "views").glob("*.js")) + [root / "components/quick-log-bar.js"]
+    ):
+        src = rel.read_text(encoding="utf-8")
+        for tag in _extract_html_open_tags(src, ("button", "input", "select")):
+            if "busy" in tag and '"disabled"' in tag:
+                assert "data-mutation-btn" in tag, (
+                    f"{rel.relative_to(root)} has busy-disabled control without data-mutation-btn:\n{tag}"
+                )
+
+    styles_js = (root / "styles.js").read_text(encoding="utf-8")
+    assert re.search(
+        r"@media\s*\(max-width:\s*480px\)\s*\{[^}]*ha-card\s*\{[^}]*padding:\s*12px",
+        styles_js,
+        re.DOTALL,
+    ), "Mobile media query must reduce ha-card padding cleanly"
+    coarse_idx = styles_js.index("@media (pointer: coarse)")
+    coarse_tail = styles_js[coarse_idx:]
+    assert re.search(
+        r"\.workout-day-cell\s*\{[^}]*min-width:\s*0\s*;", coarse_tail, re.DOTALL
+    ), "@media (pointer: coarse) must override min-width: 0 on .workout-day-cell"
+
