@@ -450,14 +450,14 @@ def _load_all_frontend_modules() -> dict[str, tuple[Path, str, str]]:
 
 def test_frontend_inventory_and_brand_assets() -> None:
     """Verify exact 26-module frontend inventory, absence of legacy today-view.js, and brand assets."""
-    assert VERSION == "0.4.0"
+    assert VERSION == "0.4.1"
     assert FRONTEND_LEGACY_URL_BASE == "/ha_calories_buddy/frontend"
     assert FRONTEND_URL_BASE == f"/ha_calories_buddy/frontend/{VERSION}"
     assert (
         FRONTEND_CARD_URL
         == f"{FRONTEND_URL_BASE}/{FRONTEND_CARD_FILENAME}?v={VERSION}"
     )
-    assert FRONTEND_CARD_URL.endswith("?v=0.4.0")
+    assert FRONTEND_CARD_URL.endswith("?v=0.4.1")
 
     root = Path(FRONTEND_DIR).resolve()
     assert not (root / "views/today-view.js").exists(), (
