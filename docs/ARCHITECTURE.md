@@ -1,6 +1,6 @@
 # ha-calories-buddy — Technical Architecture & Design
 
-**Version:** `0.4.2`  
+**Version:** `0.4.3`  
 **Date:** `2026-12-07`  
 **Companion Documents:** [REQUIREMENTS.md](REQUIREMENTS.md) · [USER_MANUAL.md](USER_MANUAL.md)
 
@@ -114,7 +114,7 @@ ha-calories-buddy/
 ├── custom_components/
 │   └── ha_calories_buddy/
 │       ├── __init__.py                        # Synchronized Hub/Person lifecycle & service cleanup
-│       ├── manifest.json                      # HA/HACS manifest (version 0.4.2, aiosqlite, pydantic)
+│       ├── manifest.json                      # HA/HACS manifest (version 0.4.3, aiosqlite, pydantic)
 │       ├── const.py                           # Domain constants, VERSION, versioned frontend URLs
 │       ├── runtime.py                         # Single-build DomainRuntime, PersonRuntimeData.llm_lock
 │       ├── identity.py                        # Multi-person routing (explicit -> user_id -> single)
@@ -559,7 +559,7 @@ The Custom Lovelace Card is built as **native zero-build ES modules** inside `cu
 
 ### 6.1 Static Asset Serving & Versioned Cache-Busting (`frontend.py`)
 - Registers two `StaticPathConfig` routes pointing to `frontend_dist/`:
-  1. **Versioned primary URL:** `/ha_calories_buddy/frontend/0.4.2/` with `cache_headers=True`. Auto-registered in Lovelace Storage Mode as `/ha_calories_buddy/frontend/0.4.2/ha-calories-buddy-card.js?v=0.4.2`, automatically migrating any prior versioned or legacy resource URL on startup.
+  1. **Versioned primary URL:** `/ha_calories_buddy/frontend/0.4.3/` with `cache_headers=True`. Auto-registered in Lovelace Storage Mode as `/ha_calories_buddy/frontend/0.4.3/ha-calories-buddy-card.js?v=0.4.3`, automatically migrating any prior versioned or legacy resource URL on startup.
   2. **Legacy unversioned fallback:** `/ha_calories_buddy/frontend/` with `cache_headers=False` for YAML-mode setups that prefer a version-independent URL.
 
 ### 6.2 Persistent Shell, Containment Safety & Lazy Module Graph

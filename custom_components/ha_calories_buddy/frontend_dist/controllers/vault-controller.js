@@ -16,7 +16,7 @@ import {
   renderUnitSelectOptions,
   round1,
 } from "../utils.js";
-import { renderVaultView } from "../views/vault-view.js";
+import { patchVaultFoodsResults, renderVaultView } from "../views/vault-view.js";
 
 const CACHE_TTL_MS = 60_000;
 const DEFAULT_PAGE_LIMIT = 20;
@@ -296,6 +296,28 @@ export function createVaultController(host) {
     }
   }
 
+  function patchVaultResultsOrRender() {
+    if (
+      _lastViewHost?.isConnected &&
+      state.subTab === "foods" &&
+      _lastViewHost.querySelector("#vault-food-list") &&
+      Boolean(_lastViewHost.querySelector("#vault-add-food-form")) ===
+        Boolean(state.vault.showAddForm) &&
+      Boolean(_lastViewHost.querySelector("#vault-override-food-form")) ===
+        Boolean(state.vault.overrideFood)
+    ) {
+      if (
+        patchVaultFoodsResults(_lastViewHost, state.vault, {
+          language: host.getLanguage(),
+          busy: host.isBusy(),
+        })
+      ) {
+        return;
+      }
+    }
+    host.requestViewRender();
+  }
+
   async function loadVault(
     query = state.vault.query,
     category = state.vault.category,
@@ -322,7 +344,7 @@ export function createVaultController(host) {
     state.vault.loadingOnline = false;
     state.vault.externalSkippedReason =
       cleanQuery.trim() && cleanCategory !== "all" ? "category_filtered" : null;
-    host.requestViewRender();
+    patchVaultResultsOrRender();
 
     try {
       const resp = await host.getApi().searchFoods(
@@ -355,7 +377,7 @@ export function createVaultController(host) {
 
       if (canAutoExternal) {
         state.vault.loadingOnline = true;
-        host.requestViewRender();
+        patchVaultResultsOrRender();
         try {
           const extResp = await host.getApi().searchFoods(pid, cleanQuery, true, {
             category: null,
@@ -394,7 +416,7 @@ export function createVaultController(host) {
       state.vault.loadingOnline = false;
       host.setError(err?.message || t(host.getLanguage(), "err_search_failed"));
     }
-    host.requestViewRender();
+    patchVaultResultsOrRender();
   }
 
   async function loadRecipes(

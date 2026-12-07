@@ -419,6 +419,106 @@ function renderFoodRowsHtml(foods, vaultState, uiState, lang) {
     .join("");
 }
 
+function renderSearchStatusHtml(vaultState, lang) {
+  const foods = vaultState?.foods || [];
+  const query = vaultState?.query || "";
+  const loadingOnline = Boolean(vaultState?.loadingOnline);
+  const loadingLocal = Boolean(vaultState?.loading) && foods.length > 0;
+  if (loadingOnline || loadingLocal) {
+    return `<div class="food-picker-status" role="status" aria-live="polite" style="margin-bottom: 6px;">
+      <span class="food-picker-online-status">
+        <span class="spinner" aria-hidden="true"></span>
+        <span>${escapeHtml(t(lang, loadingOnline ? "picker_searching_online" : "vault_searching"))}</span>
+      </span>
+    </div>`;
+  }
+  const skippedExtText =
+    (query || "").trim() && vaultState?.externalSkippedReason
+      ? localizeVaultSkippedReason(vaultState.externalSkippedReason, lang)
+      : "";
+  if (skippedExtText) {
+    return `<div class="hint-text" style="margin-bottom: 6px;">${escapeHtml(skippedExtText)}</div>`;
+  }
+  return "";
+}
+
+function renderPaginationHtml(vaultState, lang) {
+  const foods = vaultState?.foods || [];
+  const offset = Number(vaultState?.offset || 0);
+  const limit = Math.max(1, Number(vaultState?.limit || 20));
+  const totalCount = Number(vaultState?.totalCount ?? foods.length);
+  if (totalCount <= 0) return "";
+  const hasMore = Boolean(vaultState?.hasMore ?? offset + foods.length < totalCount);
+  const totalPages = Math.max(1, Math.ceil(totalCount / limit));
+  const currentPage = Math.floor(offset / limit) + 1;
+  const startIdx = offset + 1;
+  const endIdx = Math.min(totalCount, offset + foods.length);
+  return `
+    <div class="pagination-bar">
+      <span class="hint-text tabular">${escapeHtml(
+        t(lang, "showing_range", {
+          start: startIdx,
+          end: endIdx,
+          total: totalCount,
+        })
+      )}</span>
+      <div class="controls-row">
+        <button
+          type="button"
+          class="secondary"
+          id="vault-prev-btn"
+          data-vault-action="prev-page"
+          ${offset <= 0 ? "disabled" : ""}
+        >← ${escapeHtml(t(lang, "prev_page"))}</button>
+        <span class="tabular">${escapeHtml(
+          t(lang, "page_of", { page: currentPage, pages: totalPages })
+        )}</span>
+        <button
+          type="button"
+          class="secondary"
+          id="vault-next-btn"
+          data-vault-action="next-page"
+          ${!hasMore && offset + foods.length >= totalCount ? "disabled" : ""}
+        >${escapeHtml(t(lang, "next_page"))} →</button>
+      </div>
+    </div>
+  `;
+}
+
+/**
+ * Update Vault search status, food rows, pagination, and active category pill in place
+ * so typing or clicking Search never tears down `#vault-search-input` or `#vault-search-btn`.
+ */
+export function patchVaultFoodsResults(container, vaultState, uiState = {}) {
+  if (!container) return false;
+  const listEl = container.querySelector("#vault-food-list");
+  if (!listEl) return false;
+
+  const lang = uiState?.language || "en";
+  const foods = vaultState?.foods || [];
+  const category = vaultState?.category || "all";
+  const loadingOnline = Boolean(vaultState?.loadingOnline);
+
+  const statusHost = container.querySelector("#vault-search-status");
+  if (statusHost) {
+    statusHost.innerHTML = renderSearchStatusHtml(vaultState, lang);
+  }
+  listEl.classList.toggle("is-refining", Boolean(loadingOnline && foods.length > 0));
+  listEl.innerHTML = renderFoodRowsHtml(foods, vaultState, uiState, lang);
+
+  const pagHost = container.querySelector("#vault-pagination-host");
+  if (pagHost) {
+    pagHost.innerHTML = renderPaginationHtml(vaultState, lang);
+  }
+
+  for (const btn of container.querySelectorAll('[data-vault-action="filter-cat"]')) {
+    const isActive = (btn.getAttribute("data-cat") || "all") === category;
+    btn.classList.toggle("active", isActive);
+    btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+  }
+  return true;
+}
+
 /**
  * Render the Food Vault view (sub-tab bar + Foods catalog, or Recipes host container).
  * Does not statically import recipes-subview.js so the Recipes bundle stays lazy-loaded.
@@ -437,7 +537,8 @@ export function renderVaultView(
   const lang = uiState?.language || "en";
   const busy = Boolean(uiState?.busy);
   const subTab = vaultState?.subTab === "recipes" ? "recipes" : "foods";
-  const listenerOpts = opts?.signal ? { signal: opts.signal } : undefined;
+  const signal = opts?.signal || null;
+  const listenerOpts = signal ? { signal } : undefined;
   const subTabBarHtml = renderSubTabBarHtml(subTab, lang);
 
   const wireSubTabKeyboard = (ev) => {
@@ -484,23 +585,15 @@ export function renderVaultView(
   const foods = vaultState.foods || [];
   const query = vaultState.query || "";
   const category = vaultState.category || "all";
-  const offset = Number(vaultState.offset || 0);
-  const limit = Math.max(1, Number(vaultState.limit || 20));
-  const totalCount = Number(vaultState.totalCount ?? foods.length);
-  const hasMore = Boolean(vaultState.hasMore ?? offset + foods.length < totalCount);
   const showAddForm = Boolean(vaultState.showAddForm);
   const overrideFood = vaultState.overrideFood || null;
-
-  const totalPages = Math.max(1, Math.ceil(totalCount / limit));
-  const currentPage = Math.floor(offset / limit) + 1;
-  const startIdx = totalCount > 0 ? offset + 1 : 0;
-  const endIdx = Math.min(totalCount, offset + foods.length);
-
   const loadingOnline = Boolean(vaultState.loadingOnline);
-  const skippedExtText =
-    !loadingOnline && (query || "").trim() && vaultState.externalSkippedReason
-      ? localizeVaultSkippedReason(vaultState.externalSkippedReason, lang)
-      : "";
+
+  const getCurrentFoods = () => vaultState.foods || [];
+  const getCurrentQuery = () => vaultState.query || "";
+  const getCurrentCategory = () => vaultState.category || "all";
+  const getCurrentOffset = () => Number(vaultState.offset || 0);
+  const getCurrentLimit = () => Math.max(1, Number(vaultState.limit || 20));
 
   container.innerHTML = `
     ${subTabBarHtml}
@@ -519,18 +612,7 @@ export function renderVaultView(
         <button type="button" class="secondary" id="vault-barcode-btn" data-vault-action="open-barcode">📷 ${escapeHtml(t(lang, "barcode_btn"))}</button>
       </div>
 
-      ${
-        loadingOnline
-          ? `<div class="food-picker-status" role="status" aria-live="polite" style="margin-bottom: 6px;">
-               <span class="food-picker-online-status">
-                 <span class="spinner" aria-hidden="true"></span>
-                 <span>${escapeHtml(t(lang, "picker_searching_online"))}</span>
-               </span>
-             </div>`
-          : skippedExtText
-            ? `<div class="hint-text" style="margin-bottom: 6px;">${escapeHtml(skippedExtText)}</div>`
-            : ""
-      }
+      <div id="vault-search-status">${renderSearchStatusHtml(vaultState, lang)}</div>
 
       <div class="controls-row" role="group" aria-label="${escapeHtml(t(lang, "category_label"))}" style="margin-bottom: 10px;">
         ${VAULT_FILTER_CATEGORIES.map(
@@ -559,44 +641,11 @@ export function renderVaultView(
       ${showAddForm ? renderAddFoodFormHtml(lang, busy) : ""}
       ${overrideFood ? renderOverrideFoodFormHtml(overrideFood, lang, busy) : ""}
 
-      <div id="vault-food-list">
+      <div id="vault-food-list"${loadingOnline && foods.length > 0 ? ' class="is-refining"' : ""}>
         ${renderFoodRowsHtml(foods, vaultState, uiState, lang)}
       </div>
 
-      ${
-        totalCount > 0
-          ? `
-        <div class="pagination-bar">
-          <span class="hint-text tabular">${escapeHtml(
-            t(lang, "showing_range", {
-              start: startIdx,
-              end: endIdx,
-              total: totalCount,
-            })
-          )}</span>
-          <div class="controls-row">
-            <button
-              type="button"
-              class="secondary"
-              id="vault-prev-btn"
-              data-vault-action="prev-page"
-              ${offset <= 0 ? "disabled" : ""}
-            >← ${escapeHtml(t(lang, "prev_page"))}</button>
-            <span class="tabular">${escapeHtml(
-              t(lang, "page_of", { page: currentPage, pages: totalPages })
-            )}</span>
-            <button
-              type="button"
-              class="secondary"
-              id="vault-next-btn"
-              data-vault-action="next-page"
-              ${!hasMore && offset + foods.length >= totalCount ? "disabled" : ""}
-            >${escapeHtml(t(lang, "next_page"))} →</button>
-          </div>
-        </div>
-      `
-          : ""
-      }
+      <div id="vault-pagination-host">${renderPaginationHtml(vaultState, lang)}</div>
     </div>
   `;
 
@@ -614,7 +663,9 @@ export function renderVaultView(
   const triggerSearch = () => {
     clearSearchDebounce();
     const q = (container.querySelector("#vault-search-input")?.value || "").trim();
-    callbacks.onSearchVault?.(q, category, 0, { autoExternal: Boolean(q) });
+    callbacks.onSearchVault?.(q, getCurrentCategory(), 0, {
+      autoExternal: Boolean(q),
+    });
   };
 
   const submitNewFood = () => {
@@ -755,30 +806,43 @@ export function renderVaultView(
         clearSearchDebounce();
         const cat = actionEl.getAttribute("data-cat") || "all";
         const q = (container.querySelector("#vault-search-input")?.value || "").trim();
-        callbacks.onSearchVault?.(q, cat, 0, { autoExternal: false });
+        callbacks.onSearchVault?.(q, cat, 0, {
+          autoExternal: Boolean(q) && cat === "all",
+        });
       } else if (action === "toggle-add-form") {
         callbacks.onToggleAddForm?.();
       } else if (action === "save-new-food") {
         submitNewFood();
       } else if (action === "edit-override") {
         const idx = Number(actionEl.getAttribute("data-idx"));
-        callbacks.onSelectOverrideFood?.(foods[idx] || null);
+        callbacks.onSelectOverrideFood?.(getCurrentFoods()[idx] || null);
       } else if (action === "close-override") {
         callbacks.onSelectOverrideFood?.(null);
       } else if (action === "save-override") {
         submitOverrideFood();
       } else if (action === "quick-log") {
         const idx = Number(actionEl.getAttribute("data-idx"));
-        const food = foods[idx] || null;
+        const food = getCurrentFoods()[idx] || null;
         if (food) callbacks.onQuickLogFood?.(food);
       } else if (action === "prev-page") {
-        callbacks.onSearchVault?.(query, category, Math.max(0, offset - limit), {
-          includeExternal: false,
-        });
+        const curLimit = getCurrentLimit();
+        callbacks.onSearchVault?.(
+          getCurrentQuery(),
+          getCurrentCategory(),
+          Math.max(0, getCurrentOffset() - curLimit),
+          {
+            includeExternal: false,
+          }
+        );
       } else if (action === "next-page") {
-        callbacks.onSearchVault?.(query, category, offset + limit, {
-          includeExternal: false,
-        });
+        callbacks.onSearchVault?.(
+          getCurrentQuery(),
+          getCurrentCategory(),
+          getCurrentOffset() + getCurrentLimit(),
+          {
+            includeExternal: false,
+          }
+        );
       }
     },
     listenerOpts
@@ -792,14 +856,17 @@ export function renderVaultView(
       const val = String(target.value || "");
       clearSearchDebounce();
       const trimmed = val.trim();
+      const curCat = getCurrentCategory();
       if (!trimmed) {
-        callbacks.onSearchVault?.("", category, 0, { autoExternal: false });
+        callbacks.onSearchVault?.("", curCat, 0, { autoExternal: false });
         return;
       }
       if (trimmed.length >= 2) {
         searchDebounce = setTimeout(() => {
           searchDebounce = null;
-          callbacks.onSearchVault?.(trimmed, category, 0, { autoExternal: true });
+          callbacks.onSearchVault?.(trimmed, getCurrentCategory(), 0, {
+            autoExternal: true,
+          });
         }, 280);
       }
     },

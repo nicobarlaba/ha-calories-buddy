@@ -450,14 +450,14 @@ def _load_all_frontend_modules() -> dict[str, tuple[Path, str, str]]:
 
 def test_frontend_inventory_and_brand_assets() -> None:
     """Verify exact 26-module frontend inventory, absence of legacy today-view.js, and brand assets."""
-    assert VERSION == "0.4.2"
+    assert VERSION == "0.4.3"
     assert FRONTEND_LEGACY_URL_BASE == "/ha_calories_buddy/frontend"
     assert FRONTEND_URL_BASE == f"/ha_calories_buddy/frontend/{VERSION}"
     assert (
         FRONTEND_CARD_URL
         == f"{FRONTEND_URL_BASE}/{FRONTEND_CARD_FILENAME}?v={VERSION}"
     )
-    assert FRONTEND_CARD_URL.endswith("?v=0.4.2")
+    assert FRONTEND_CARD_URL.endswith("?v=0.4.3")
 
     root = Path(FRONTEND_DIR).resolve()
     assert not (root / "views/today-view.js").exists(), (
@@ -1001,4 +1001,29 @@ def test_frontend_busy_controls_and_mobile_grid_guards() -> None:
     assert re.search(
         r"font-size:\s*16px\s*;\s*min-height:\s*44px", coarse_tail, re.DOTALL
     ), "@media (pointer: coarse) must enforce 16px font / 44px touch targets on inputs"
+
+
+def test_frontend_vault_search_and_signal_guards() -> None:
+    """Prevent undeclared signal ReferenceErrors in views and verify in-place Vault search patching."""
+    modules = _load_all_frontend_modules()
+
+    for rel, (_, _, stripped) in sorted(modules.items()):
+        if not rel.startswith("views/"):
+            continue
+        if re.search(r"(?<![.\w$])signal\b", stripped):
+            assert re.search(r"\b(?:const|let|var)\s+signal\b", stripped), (
+                f"{rel} references bare `signal` without declaring const/let/var signal"
+            )
+
+    vault_view_js = modules["views/vault-view.js"][2]
+    assert "export function patchVaultFoodsResults" in vault_view_js
+    assert 'id="vault-search-status"' in vault_view_js
+    assert 'id="vault-pagination-host"' in vault_view_js
+
+    vault_ctrl_js = modules["controllers/vault-controller.js"][2]
+    assert "patchVaultFoodsResults" in vault_ctrl_js
+    assert re.search(r"\bpatchVaultFoodsResults\s*\(", vault_ctrl_js), (
+        "controllers/vault-controller.js must call patchVaultFoodsResults(...)"
+    )
+
 
