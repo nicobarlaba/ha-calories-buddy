@@ -299,7 +299,19 @@ export function renderPlanView(
   const activeDay = days.find((d) => d.plan_date === selectedDate) || days[0] || null;
   const suggestions = planState?.suggestions || [];
   const suggestMeta = planState?.suggestMeta || null;
-  const budgetModeVal = planState?.suggestBudgetMode || "auto";
+  const genDraft = planState?.generateDraft || {
+    days: 7,
+    meal_prep_mode: false,
+    notes: "",
+  };
+  const sugDraft = planState?.suggestDraft || {
+    meal_slot: "",
+    max_cook_minutes: 25,
+    budget_mode: planState?.suggestBudgetMode || "auto",
+    hint: "",
+  };
+  const budgetModeVal = sugDraft.budget_mode || planState?.suggestBudgetMode || "auto";
+  const selectedSugSlot = sugDraft.meal_slot || defaultSuggestSlot;
   const sugTarget = suggestMeta?.target_macros || suggestions[0]?.target_macros || null;
   const sugModeUsed = suggestMeta?.budget_mode_used || suggestions[0]?.budget_mode || "auto";
   const sugSlotLabel = suggestMeta?.meal_slot || suggestions[0]?.meal_slot || "";
@@ -330,17 +342,17 @@ export function renderPlanView(
         <div class="form-grid">
           <div class="form-field">
             <label for="gen-days">${escapeHtml(t(lang, "plan_days_label"))}</label>
-            <input type="number" min="1" max="7" id="gen-days" value="7" />
+            <input type="number" min="1" max="7" id="gen-days" value="${escapeHtml(String(genDraft.days ?? 7))}" />
           </div>
           <div class="form-field" style="justify-content: flex-end;">
             <label for="gen-meal-prep" style="display:flex;align-items:center;gap:6px;">
-              <input type="checkbox" id="gen-meal-prep" />
+              <input type="checkbox" id="gen-meal-prep" ${genDraft.meal_prep_mode ? "checked" : ""} />
               <span>${escapeHtml(t(lang, "meal_prep_label"))}</span>
             </label>
           </div>
           <div class="form-field full">
             <label for="gen-notes">${escapeHtml(t(lang, "plan_notes_label"))}</label>
-            <input type="text" id="gen-notes" placeholder="${escapeHtml(t(lang, "swap_instruction_placeholder"))}" />
+            <input type="text" id="gen-notes" value="${escapeHtml(genDraft.notes || "")}" placeholder="${escapeHtml(t(lang, "swap_instruction_placeholder"))}" />
           </div>
         </div>
         <div id="gen-plan-error" class="inline-error" role="alert" ${genErr ? "" : "hidden"}>${escapeHtml(genErr)}</div>
@@ -364,14 +376,14 @@ export function renderPlanView(
               ${slots
                 .map(
                   (s) =>
-                    `<option value="${escapeHtml(s.name)}" ${s.name === defaultSuggestSlot ? "selected" : ""}>${escapeHtml(s.name)}</option>`
+                    `<option value="${escapeHtml(s.name)}" ${s.name === selectedSugSlot ? "selected" : ""}>${escapeHtml(s.name)}</option>`
                 )
                 .join("")}
             </select>
           </div>
           <div class="form-field">
             <label for="sug-max-min">${escapeHtml(t(lang, "max_time_label"))}</label>
-            <input type="number" min="5" max="120" step="5" id="sug-max-min" value="25" />
+            <input type="number" min="5" max="120" step="5" id="sug-max-min" value="${escapeHtml(String(sugDraft.max_cook_minutes ?? 25))}" />
           </div>
           <div class="form-field full">
             <label for="sug-budget-mode">${escapeHtml(t(lang, "budget_mode_label"))}</label>
@@ -383,7 +395,7 @@ export function renderPlanView(
           </div>
           <div class="form-field full">
             <label for="sug-hint">${escapeHtml(t(lang, "plan_notes_label"))}</label>
-            <input type="text" id="sug-hint" placeholder="${escapeHtml(t(lang, "suggest_hint_placeholder"))}" />
+            <input type="text" id="sug-hint" value="${escapeHtml(sugDraft.hint || "")}" placeholder="${escapeHtml(t(lang, "suggest_hint_placeholder"))}" />
           </div>
         </div>
         <div id="sug-meal-error" class="inline-error" role="alert" ${sugErr ? "" : "hidden"}>${escapeHtml(sugErr)}</div>
@@ -424,7 +436,7 @@ export function renderPlanView(
                    <div class="meal-header">
                      <span>
                        ${escapeHtml(sug.title)}
-                       <span class="pill tabular">⏱️ ${escapeHtml(formatNumber(sug.prep_minutes || 20, lang, 0))}m</span>
+                       <span class="pill tabular">⏱️ ${escapeHtml(formatNumber(sug.prep_minutes || 20, lang, 0))} ${escapeHtml(t(lang, "minutes_short"))}</span>
                        ${sug.macro_fit_warning ? `<span class="pill warn">⚠️ ${escapeHtml(t(lang, "fit_warning_badge"))}</span>` : ""}
                      </span>
                      <span class="tabular">${escapeHtml(formatNumber(Math.round(sug.macros?.kcal || 0), lang, 0))} kcal</span>
@@ -503,7 +515,7 @@ export function renderPlanView(
                   <span class="tabular">${escapeHtml(formatNumber(Math.round(item.macros?.kcal || 0), lang, 0))} kcal</span>
                 </div>
                 <div class="meal-item-meta tabular">
-                  ⏱️ ${escapeHtml(formatNumber(item.prep_minutes || 20, lang, 0))}m · ${escapeHtml(macroSummary)}
+                  ⏱️ ${escapeHtml(formatNumber(item.prep_minutes || 20, lang, 0))} ${escapeHtml(t(lang, "minutes_short"))} · ${escapeHtml(macroSummary)}
                 </div>
                 <div class="meal-item-meta" style="margin-top:4px;">
                   ${renderCompactIngredientsHtml(ings, lang)}
@@ -790,4 +802,26 @@ export function renderPlanView(
     },
     { signal }
   );
+
+  const syncFormField = (ev) => {
+    const el = ev.target;
+    if (!el || !el.id) return;
+    if (el.id === "gen-days") {
+      callbacks.onUpdateGenerateDraft?.({ days: el.value });
+    } else if (el.id === "gen-meal-prep") {
+      callbacks.onUpdateGenerateDraft?.({ meal_prep_mode: Boolean(el.checked) });
+    } else if (el.id === "gen-notes") {
+      callbacks.onUpdateGenerateDraft?.({ notes: el.value });
+    } else if (el.id === "sug-slot") {
+      callbacks.onUpdateSuggestDraft?.({ meal_slot: el.value });
+    } else if (el.id === "sug-max-min") {
+      callbacks.onUpdateSuggestDraft?.({ max_cook_minutes: el.value });
+    } else if (el.id === "sug-budget-mode") {
+      callbacks.onUpdateSuggestDraft?.({ budget_mode: el.value });
+    } else if (el.id === "sug-hint") {
+      callbacks.onUpdateSuggestDraft?.({ hint: el.value });
+    }
+  };
+  container.addEventListener("input", syncFormField, { signal });
+  container.addEventListener("change", syncFormField, { signal });
 }

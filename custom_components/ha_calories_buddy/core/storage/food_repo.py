@@ -337,6 +337,31 @@ class FoodRepository:
                 result[ef.food_id] = ef
         return result
 
+    async def get_effective_foods_by_barcodes(
+        self,
+        barcodes: Sequence[str],
+        person_id: str | None = None,
+    ) -> dict[str, EffectiveFood]:
+        """Batch-fetch effective foods (merged with person overrides) by barcode_ean."""
+        unique_barcodes = list(
+            dict.fromkeys(b.strip() for b in barcodes if b and b.strip())
+        )
+        if not unique_barcodes:
+            return {}
+
+        result: dict[str, EffectiveFood] = {}
+        for chunk in self._chunked(unique_barcodes, _SQL_IN_CHUNK_SIZE):
+            placeholders = ",".join("?" for _ in chunk)
+            rows = await self._db.fetch_all(
+                f"SELECT * FROM global_foods WHERE barcode_ean IN ({placeholders})",
+                tuple(chunk),
+            )
+            hydrated = await self._hydrate_rows(rows, person_id)
+            for ef in hydrated:
+                if ef.barcode_ean:
+                    result[ef.barcode_ean] = ef
+        return result
+
     async def list_catalog_hint_rows(self, limit: int = 400) -> list[dict[str, Any]]:
         """Return lightweight SQL projection rows for planner prompt catalog hints."""
         safe_limit = int(limit)
@@ -369,7 +394,9 @@ class FoodRepository:
         person_id: str | None = None,
         *,
         query: str = "",
+        brand: str | None = None,
         category: str | None = None,
+        sort: str = "relevance",
         limit: int = 20,
         offset: int = 0,
         language: str = "en",
@@ -379,8 +406,10 @@ class FoodRepository:
         safe_offset = max(0, int(offset))
         categories = self._expand_categories(category)
         norm_q = normalize_text(query)
+        norm_brand = normalize_text(brand) if brand else ""
+        sort_key = (sort or "relevance").strip().lower()
 
-        if not norm_q:
+        if not norm_q and not norm_brand:
             where_sql = ""
             params: list[str | int] = []
             if categories:
@@ -396,11 +425,18 @@ class FoodRepository:
             order_col = (
                 "COALESCE(name_it, name)" if language == "it" else "name"
             )
+            sort_sql_map = {
+                "name_asc": f"{order_col} ASC, verified DESC",
+                "kcal_asc": f"kcal_per_100g ASC, {order_col} ASC",
+                "kcal_desc": f"kcal_per_100g DESC, {order_col} ASC",
+                "protein_desc": f"protein_per_100g DESC, {order_col} ASC",
+            }
+            order_sql = sort_sql_map.get(sort_key, f"verified DESC, {order_col} ASC")
             rows = await self._db.fetch_all(
                 f"""
                 SELECT * FROM global_foods
                 {where_sql}
-                ORDER BY verified DESC, {order_col} ASC
+                ORDER BY {order_sql}
                 LIMIT ? OFFSET ?
                 """,
                 tuple([*params, safe_limit, safe_offset]),
@@ -411,9 +447,20 @@ class FoodRepository:
         matches = await self.search(
             query,
             person_id=person_id,
+            brand=brand,
             limit=200,
             categories=categories or None,
         )
+        if sort_key == "name_asc":
+            matches.sort(
+                key=lambda ef: ((ef.name_it or ef.name) if language == "it" else ef.name).lower()
+            )
+        elif sort_key == "kcal_asc":
+            matches.sort(key=lambda ef: ef.macros_per_100g.kcal)
+        elif sort_key == "kcal_desc":
+            matches.sort(key=lambda ef: ef.macros_per_100g.kcal, reverse=True)
+        elif sort_key == "protein_desc":
+            matches.sort(key=lambda ef: ef.macros_per_100g.protein_g, reverse=True)
         total = len(matches)
         return matches[safe_offset : safe_offset + safe_limit], total
 
@@ -503,18 +550,37 @@ class FoodRepository:
 
         candidates = await self._hydrate_rows(list(rows_by_id.values()), person_id)
         q_tokens = frozenset(norm_q.split())
-        scored_pairs = [
-            (
-                self._score_prepared(
-                    self._prepare_candidate(ef),
+        q_content = self._extract_content_tokens(norm_q) if norm_q else ()
+        q_content_set = frozenset(q_content)
+        scored_pairs: list[tuple[float, EffectiveFood]] = []
+        for ef in candidates:
+            prepared = self._prepare_candidate(ef)
+            lex = (
+                self._prepared_lexical_score(
+                    prepared,
                     norm_q,
                     q_tokens,
-                    norm_brand,
-                ),
-                ef,
+                    q_content=q_content,
+                    q_content_set=q_content_set,
+                )
+                if norm_q
+                else 0.0
             )
-            for ef in candidates
-        ]
+            if norm_q and q_content_set and lex <= 0.0:
+                if not (norm_brand and self._prepared_matches_brand(prepared, norm_brand)):
+                    continue
+            scored_pairs.append(
+                (
+                    self._score_prepared(
+                        prepared,
+                        norm_q,
+                        q_tokens,
+                        norm_brand,
+                        lexical_override=lex,
+                    ),
+                    ef,
+                )
+            )
         scored_pairs.sort(key=lambda pair: pair[0], reverse=True)
         return [ef for _, ef in scored_pairs[:safe_limit]]
 
@@ -1057,6 +1123,13 @@ class FoodRepository:
         raw_tokens = normalized_text.split()
         if not raw_tokens:
             return []
+        non_stop = [
+            t
+            for t in raw_tokens
+            if (len(t) >= 2 or t.isdigit()) and t not in _LEXICAL_STOP_WORDS
+        ]
+        if non_stop:
+            return non_stop
         tokens = [t for t in raw_tokens if len(t) >= 2 or t.isdigit()]
         return tokens if tokens else raw_tokens
 
@@ -1140,16 +1213,43 @@ class FoodRepository:
         categories: tuple[str, ...],
         sql_limit: int,
     ) -> list[aiosqlite.Row]:
+        single_token = len(tokens) == 1
         like_clauses: list[str] = []
         like_params: list[str | int] = []
         for tok in tokens[:5]:
-            pattern = f"%{tok}%"
-            like_clauses.append(
-                "(gf.normalized_name LIKE ? OR gf.aliases_text LIKE ? OR "
-                "LOWER(COALESCE(gf.name_it, '')) LIKE ? OR "
-                "COALESCE(gf.normalized_brand, '') LIKE ?)"
-            )
-            like_params.extend([pattern, pattern, pattern, pattern])
+            if single_token and len(tok) >= 4:
+                pattern = f"%{tok}%"
+                like_clauses.append(
+                    "(gf.normalized_name LIKE ? OR gf.aliases_text LIKE ? OR "
+                    "LOWER(COALESCE(gf.name_it, '')) LIKE ? OR "
+                    "COALESCE(gf.normalized_brand, '') LIKE ?)"
+                )
+                like_params.extend([pattern, pattern, pattern, pattern])
+            else:
+                prefix_pat = f"{tok}%"
+                word_pat = f"% {tok}%"
+                alias_pat = f"%|{tok}%"
+                like_clauses.append(
+                    "(gf.normalized_name LIKE ? OR gf.normalized_name LIKE ? OR "
+                    "gf.aliases_text LIKE ? OR gf.aliases_text LIKE ? OR gf.aliases_text LIKE ? OR "
+                    "LOWER(COALESCE(gf.name_it, '')) LIKE ? OR "
+                    "LOWER(COALESCE(gf.name_it, '')) LIKE ? OR "
+                    "COALESCE(gf.normalized_brand, '') LIKE ? OR "
+                    "COALESCE(gf.normalized_brand, '') LIKE ?)"
+                )
+                like_params.extend(
+                    [
+                        prefix_pat,
+                        word_pat,
+                        prefix_pat,
+                        word_pat,
+                        alias_pat,
+                        prefix_pat,
+                        word_pat,
+                        prefix_pat,
+                        word_pat,
+                    ]
+                )
 
         cat_sql = ""
         cat_params: list[str | int] = []

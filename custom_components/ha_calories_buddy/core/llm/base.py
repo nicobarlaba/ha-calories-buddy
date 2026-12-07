@@ -95,9 +95,25 @@ def format_validation_error(exc: ValidationError | ValueError) -> str:
     return str(exc)[:400]
 
 
+_THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>[\s\S]*?</think>", re.IGNORECASE)
+_STRAY_CLOSE_THINK_RE = re.compile(r"^[\s\S]*</think>", re.IGNORECASE)
+_UNCLOSED_LEADING_THINK_RE = re.compile(
+    r"^\s*<think\b[^>]*>[\s\S]*$", re.IGNORECASE
+)
+
+
 def strip_markdown_json_fences(raw: str) -> str:
-    """Extract clean JSON text even if wrapped in markdown fences or prose."""
+    """Extract clean JSON text even if wrapped in think blocks, markdown fences, or prose."""
     text = raw.strip()
+    text = _THINK_BLOCK_RE.sub("", text).strip()
+    if (
+        not text.startswith("{")
+        and not text.startswith("[")
+        and "</think>" in text.lower()
+    ):
+        text = _STRAY_CLOSE_THINK_RE.sub("", text).strip()
+    text = _UNCLOSED_LEADING_THINK_RE.sub("", text).strip()
+
     fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)```", text, re.IGNORECASE)
     if fence_match:
         text = fence_match.group(1).strip()

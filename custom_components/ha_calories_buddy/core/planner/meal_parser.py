@@ -460,7 +460,7 @@ class MealLoggingService:
             new_state = state or target_item.input_state
 
         if target_food_id:
-            food = await self._food_repo.get_effective_food(
+            food = await self._resolver.materialize_food(
                 target_food_id, person_id=profile.person_id
             )
             if food_id is not None and food is None:

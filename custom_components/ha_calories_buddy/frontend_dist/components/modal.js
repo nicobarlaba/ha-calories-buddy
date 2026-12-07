@@ -16,6 +16,8 @@ const FOCUSABLE_SELECTOR = [
 
 let _modalIdSeq = 0;
 const _activeModalByHost = new WeakMap();
+let _openModalCount = 0;
+let _prevBodyOverflow = "";
 
 /**
  * Resolve the deepest active element across nested open Shadow DOM trees.
@@ -262,6 +264,11 @@ export function openAccessibleModal(host, opts = {}) {
   setTitle(title);
 
   const wasHostConnected = Boolean(host.isConnected ?? host.host?.isConnected);
+  if (_openModalCount === 0 && doc?.body) {
+    _prevBodyOverflow = doc.body.style.overflow || "";
+    doc.body.style.overflow = "hidden";
+  }
+  _openModalCount += 1;
   host.appendChild(backdropEl);
 
   let closed = false;
@@ -289,6 +296,12 @@ export function openAccessibleModal(host, opts = {}) {
 
     if (backdropEl.parentNode) {
       backdropEl.remove();
+    }
+
+    _openModalCount = Math.max(0, _openModalCount - 1);
+    if (_openModalCount === 0 && doc?.body) {
+      doc.body.style.overflow = _prevBodyOverflow;
+      _prevBodyOverflow = "";
     }
 
     if (restoreFocus && triggerEl && triggerEl.isConnected) {

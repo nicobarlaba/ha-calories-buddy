@@ -2,6 +2,7 @@
 import { renderQuickLogBar } from "../components/quick-log-bar.js";
 import { t } from "../i18n/index.js";
 import {
+  adaptQuantityForUnitSwitch,
   escapeHtml,
   formatNumber,
   formatUnitLabel,
@@ -81,6 +82,7 @@ export function createDiaryController(host) {
   let quickBarHandle = null;
   let activePickerHandles = [];
   let renderToken = 0;
+  let _lastViewHost = null;
 
   function teardownWidgets({ closeModal = false } = {}) {
     renderToken += 1;
@@ -159,6 +161,22 @@ export function createDiaryController(host) {
     clearEphemeralEditors();
   }
 
+  function patchFeedbackButtonsInPlace(viewHost = _lastViewHost) {
+    if (!viewHost || !viewHost.isConnected) return;
+    const btns = viewHost.querySelectorAll('[data-action="meal-feedback"]');
+    for (const btn of btns) {
+      const normTitle = String(btn.getAttribute("data-title") || "")
+        .trim()
+        .toLowerCase();
+      const rating = btn.getAttribute("data-rating") || "";
+      const active = Boolean(
+        normTitle && state.feedbackByTitle[normTitle]?.rating === rating
+      );
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+  }
+
   function hydrateFeedbackIfNeeded(dashboard) {
     if (state.feedbackLoaded) return;
     const hasPlanned = (dashboard?.planned_today || []).some(
@@ -191,7 +209,7 @@ export function createDiaryController(host) {
           }
         }
         state.feedbackByTitle = map;
-        host.requestViewRender();
+        patchFeedbackButtonsInPlace();
       })
       .catch(() => {
         state.feedbackLoaded = false;
@@ -297,13 +315,19 @@ export function createDiaryController(host) {
   async function handleLogText(text, mealSlot = null) {
     const api = host.getApi();
     const pid = host.getPersonId();
-    if (!api || !pid || !text) return;
-    state.quickTextDraft = "";
-    await host.withBusy(async () => {
+    if (!api || !pid || !text) return false;
+    state.quickTextDraft = text;
+    const ok = await host.withBusy(async () => {
       await api.logText(pid, text, state.selectedDate, mealSlot);
+      state.quickTextDraft = "";
       await reloadAfterMutation(["plan", "trends"]);
+      return true;
     });
-    host.flushPendingLiveRefresh();
+    if (ok === true) {
+      host.flushPendingLiveRefresh();
+      return true;
+    }
+    return false;
   }
 
   async function handleLogItem(itemPayload, dateStr = null) {
@@ -695,7 +719,11 @@ export function createDiaryController(host) {
     host.flushPendingLiveRefresh();
   }
 
-  function patchInlineEditLiveState(viewHost, itemId) {
+  function patchInlineEditLiveState(
+    viewHost,
+    itemId,
+    { forceRebuildRemember = false } = {}
+  ) {
     const dashboard = host.getDashboard();
     const lang = host.getLanguage();
     const found = findMealItemById(dashboard, itemId);
@@ -740,12 +768,15 @@ export function createDiaryController(host) {
 
     if (!candidate) {
       rememberHost.hidden = true;
+      if (forceRebuildRemember) {
+        rememberHost.innerHTML = "";
+      }
       return;
     }
     rememberHost.hidden = false;
 
     const labelSpan = rememberHost.querySelector("[data-remember-text]");
-    if (!labelSpan) {
+    if (!labelSpan || forceRebuildRemember) {
       rememberHost.innerHTML = renderRememberPortionInnerHtml(
         candidate,
         itemId,
@@ -799,7 +830,7 @@ export function createDiaryController(host) {
           placeholder: t(language, "add_item_placeholder"),
           allowExternal: true,
           defaultIncludeExternal: false,
-          allowBarcode: false,
+          allowBarcode: true,
           allowFreeText: true,
           showQuantityControls: true,
           showStateControl: true,
@@ -814,6 +845,14 @@ export function createDiaryController(host) {
             state.addingToLogId = null;
             host.requestViewRender();
             host.flushPendingLiveRefresh();
+          },
+          onBarcodeClick: (pickerHandle) => {
+            host.openBarcodeScanner({
+              pickOnly: true,
+              onPicked: (food) => {
+                if (food) pickerHandle.selectFood(food);
+              },
+            });
           },
           onSubmit: async (payload) => {
             await handleAddMealItem(targetLogId, payload);
@@ -831,8 +870,8 @@ export function createDiaryController(host) {
           personId,
           language,
           placeholder: t(language, "replace_food_placeholder"),
-          allowExternal: false,
-          allowBarcode: false,
+          allowExternal: true,
+          allowBarcode: true,
           allowFreeText: false,
           showQuantityControls: false,
           showStateControl: false,
@@ -840,6 +879,14 @@ export function createDiaryController(host) {
           clearOnPick: true,
         },
         {
+          onBarcodeClick: (pickerHandle) => {
+            host.openBarcodeScanner({
+              pickOnly: true,
+              onPicked: (food) => {
+                if (food) pickerHandle.selectFood(food);
+              },
+            });
+          },
           onPick: (food) => {
             if (!food) return;
             state.editReplacementFood = food;
@@ -952,7 +999,14 @@ export function createDiaryController(host) {
           case "delete-meal": {
             const rawIds = actionEl.getAttribute("data-log-ids") || "";
             const logIds = rawIds.split(",").filter(Boolean);
-            handleDeleteMeal(logIds);
+            const confirmLang = host.getLanguage();
+            handleTwoTapConfirmClick(actionEl, {
+              lang: confirmLang,
+              confirmLabel: t(confirmLang, "confirm_delete_btn"),
+              onConfirm: () => {
+                handleDeleteMeal(logIds);
+              },
+            });
             break;
           }
           case "start-add-item": {
@@ -1017,7 +1071,14 @@ export function createDiaryController(host) {
           case "remove-meal-item": {
             const logId = actionEl.getAttribute("data-log-id");
             const itemId = actionEl.getAttribute("data-item-id");
-            handleDeleteMealItem(logId, itemId);
+            const confirmLang = host.getLanguage();
+            handleTwoTapConfirmClick(actionEl, {
+              lang: confirmLang,
+              confirmLabel: t(confirmLang, "confirm_delete_btn"),
+              onConfirm: () => {
+                handleDeleteMealItem(logId, itemId);
+              },
+            });
             break;
           }
           case "remember-portion": {
@@ -1084,10 +1145,31 @@ export function createDiaryController(host) {
         const editField = target.getAttribute?.("data-edit-field");
         if (editField && state.editingItemId && state.editDraft) {
           if (editField === "unit") {
-            state.editDraft.unit = String(target.value || "g").trim().toLowerCase();
+            const dashboard = host.getDashboard();
+            const found = findMealItemById(dashboard, state.editingItemId);
+            const activeFoodMeta = resolveItemFoodMeta(
+              found?.item,
+              dashboard?.food_meta,
+              state.editReplacementFood
+            );
+            const prevUnit = state.editDraft.unit || "g";
+            const nextUnit = String(target.value || "g").trim().toLowerCase();
+            const adaptedQty = adaptQuantityForUnitSwitch(
+              state.editDraft.qty,
+              prevUnit,
+              nextUnit,
+              activeFoodMeta
+            );
+            state.editDraft.unit = nextUnit;
+            state.editDraft.qty = adaptedQty;
             state.editDraft.customPortionGrams = null;
             state.editDraft.rememberPortion = false;
-            host.requestViewRender();
+            const editRow = target.closest?.("[data-editing-item-id]");
+            const qtyEl = editRow?.querySelector('[data-edit-field="qty"]');
+            if (qtyEl) qtyEl.value = String(adaptedQty);
+            patchInlineEditLiveState(viewHost, state.editingItemId, {
+              forceRebuildRemember: true,
+            });
           } else if (editField === "state") {
             state.editDraft.state = target.value || "unspecified";
             patchInlineEditLiveState(viewHost, state.editingItemId);
@@ -1166,6 +1248,7 @@ export function createDiaryController(host) {
 
   function render(viewHost) {
     if (!viewHost) return;
+    _lastViewHost = viewHost;
     teardownWidgets({ closeModal: false });
 
     const dashboard = host.getDashboard();

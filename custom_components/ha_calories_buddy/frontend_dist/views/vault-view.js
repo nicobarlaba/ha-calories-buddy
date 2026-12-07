@@ -4,9 +4,9 @@ import {
   escapeHtml,
   formatMacroShort,
   formatNumber,
-  isRecipeItem,
+  formatUnitLabel,
   localizedFoodName,
-  renderRecipeBadge,
+  renderFoodSourceIcon,
   round1,
 } from "../utils.js";
 
@@ -50,6 +50,19 @@ const FOOD_FORM_CATEGORIES = [
   "prepared_meal",
   "bakery",
 ];
+
+function localizeVaultSkippedReason(reason, lang) {
+  switch (reason) {
+    case "category_filtered":
+      return t(lang, "search_ext_skipped_category");
+    case "no_providers":
+      return t(lang, "search_ext_skipped_unavailable");
+    case "disabled":
+      return t(lang, "search_ext_skipped_disabled");
+    default:
+      return "";
+  }
+}
 
 function localizeCategory(category, lang) {
   switch (String(category || "other").toLowerCase()) {
@@ -318,7 +331,7 @@ function renderOverrideFoodFormHtml(overrideFood, lang, busy) {
         </div>
         <div class="form-field full">
           <label for="ovr-portion">${escapeHtml(t(lang, "custom_portion_label"))}</label>
-          <input type="text" id="ovr-portion" placeholder="tbsp=10" value="${escapeHtml(portionsVal)}" />
+          <input type="text" id="ovr-portion" placeholder="${escapeHtml(formatUnitLabel("tbsp", 0, lang))}=10" value="${escapeHtml(portionsVal)}" />
         </div>
       </div>
       <div class="inline-error" id="ovr-food-error" role="alert" hidden></div>
@@ -365,10 +378,10 @@ function renderFoodRowsHtml(foods, vaultState, uiState, lang) {
       return `
         <div class="food-list-item">
           <div>
-            <div>
+            <div class="controls-row">
+              ${renderFoodSourceIcon(f, lang)}
               <strong>${escapeHtml(displayName)}</strong>
               ${f.brand ? `<span class="pill">${escapeHtml(f.brand)}</span>` : ""}
-              ${isRecipeItem(f) ? renderRecipeBadge(lang) : ""}
               ${f.verified ? `<span class="pill good">${escapeHtml(t(lang, "verified_badge"))}</span>` : ""}
               ${f.has_override ? `<span class="pill">${escapeHtml(t(lang, "override_badge"))}</span>` : ""}
               ${
@@ -483,6 +496,12 @@ export function renderVaultView(
   const startIdx = totalCount > 0 ? offset + 1 : 0;
   const endIdx = Math.min(totalCount, offset + foods.length);
 
+  const loadingOnline = Boolean(vaultState.loadingOnline);
+  const skippedExtText =
+    !loadingOnline && (query || "").trim() && vaultState.externalSkippedReason
+      ? localizeVaultSkippedReason(vaultState.externalSkippedReason, lang)
+      : "";
+
   container.innerHTML = `
     ${subTabBarHtml}
     <div id="vault-tabpanel-foods" role="tabpanel" aria-labelledby="vault-tab-foods">
@@ -497,9 +516,21 @@ export function renderVaultView(
           autocomplete="off"
         />
         <button type="button" id="vault-search-btn" data-vault-action="search-local">${escapeHtml(t(lang, "search_btn"))}</button>
-        <button type="button" class="secondary" id="vault-search-online-btn" data-vault-action="search-online">${escapeHtml(t(lang, "recipe_search_online_btn"))}</button>
         <button type="button" class="secondary" id="vault-barcode-btn" data-vault-action="open-barcode">📷 ${escapeHtml(t(lang, "barcode_btn"))}</button>
       </div>
+
+      ${
+        loadingOnline
+          ? `<div class="food-picker-status" role="status" aria-live="polite" style="margin-bottom: 6px;">
+               <span class="food-picker-online-status">
+                 <span class="spinner" aria-hidden="true"></span>
+                 <span>${escapeHtml(t(lang, "picker_searching_online"))}</span>
+               </span>
+             </div>`
+          : skippedExtText
+            ? `<div class="hint-text" style="margin-bottom: 6px;">${escapeHtml(skippedExtText)}</div>`
+            : ""
+      }
 
       <div class="controls-row" role="group" aria-label="${escapeHtml(t(lang, "category_label"))}" style="margin-bottom: 10px;">
         ${VAULT_FILTER_CATEGORIES.map(
@@ -569,9 +600,21 @@ export function renderVaultView(
     </div>
   `;
 
-  const triggerSearch = (includeExternal = false) => {
+  let searchDebounce = null;
+  const clearSearchDebounce = () => {
+    if (searchDebounce !== null) {
+      clearTimeout(searchDebounce);
+      searchDebounce = null;
+    }
+  };
+  if (signal) {
+    signal.addEventListener("abort", clearSearchDebounce, { once: true });
+  }
+
+  const triggerSearch = () => {
+    clearSearchDebounce();
     const q = (container.querySelector("#vault-search-input")?.value || "").trim();
-    callbacks.onSearchVault?.(q, category, 0, { includeExternal });
+    callbacks.onSearchVault?.(q, category, 0, { autoExternal: Boolean(q) });
   };
 
   const submitNewFood = () => {
@@ -705,15 +748,14 @@ export function renderVaultView(
       if (action === "switch-subtab") {
         callbacks.onSwitchVaultSubTab?.(actionEl.getAttribute("data-subtab") || "foods");
       } else if (action === "search-local") {
-        triggerSearch(false);
-      } else if (action === "search-online") {
-        triggerSearch(true);
+        triggerSearch();
       } else if (action === "open-barcode") {
         callbacks.onOpenBarcode?.();
       } else if (action === "filter-cat") {
+        clearSearchDebounce();
         const cat = actionEl.getAttribute("data-cat") || "all";
         const q = (container.querySelector("#vault-search-input")?.value || "").trim();
-        callbacks.onSearchVault?.(q, cat, 0, { includeExternal: false });
+        callbacks.onSearchVault?.(q, cat, 0, { autoExternal: false });
       } else if (action === "toggle-add-form") {
         callbacks.onToggleAddForm?.();
       } else if (action === "save-new-food") {
@@ -743,6 +785,28 @@ export function renderVaultView(
   );
 
   container.addEventListener(
+    "input",
+    (ev) => {
+      const target = ev.target;
+      if (target?.id !== "vault-search-input") return;
+      const val = String(target.value || "");
+      clearSearchDebounce();
+      const trimmed = val.trim();
+      if (!trimmed) {
+        callbacks.onSearchVault?.("", category, 0, { autoExternal: false });
+        return;
+      }
+      if (trimmed.length >= 2) {
+        searchDebounce = setTimeout(() => {
+          searchDebounce = null;
+          callbacks.onSearchVault?.(trimmed, category, 0, { autoExternal: true });
+        }, 280);
+      }
+    },
+    listenerOpts
+  );
+
+  container.addEventListener(
     "keydown",
     (ev) => {
       wireSubTabKeyboard(ev);
@@ -751,7 +815,7 @@ export function renderVaultView(
       const target = ev.target;
       if (target?.id === "vault-search-input") {
         ev.preventDefault();
-        triggerSearch(false);
+        triggerSearch();
       } else if (
         target?.tagName === "INPUT" &&
         target.closest?.("#vault-add-food-form")

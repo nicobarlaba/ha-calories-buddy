@@ -1,7 +1,7 @@
 /** Unified accessible Food Picker component (Vault, external search, barcode, free-text & smart portion preview) */
 import { t } from "../i18n/index.js";
 import {
-  CATEGORY_UNIT_DEFAULTS_G,
+  adaptQuantityForUnitSwitch,
   escapeHtml,
   estimateGramsForFoodUnit,
   formatMacroShort,
@@ -10,10 +10,10 @@ import {
   formatUnitLabel,
   getDefaultUnitAndQty,
   getUnitOptionsForFood,
-  isMassOrVolumeUnit,
+  hasKnownUnitGrams,
   isRecipeItem,
   localizedFoodName,
-  renderRecipeBadge,
+  renderFoodSourceIcon,
   renderUnitSelectOptions,
   round1,
 } from "../utils.js";
@@ -57,42 +57,17 @@ function renderFreeTextOptionLabel(lang, labelKey, name) {
   return t(lang, "recipe_add_free_text_btn", { name });
 }
 
-/**
- * Return true only when the given unit has an explicit, known gram conversion
- * for this food (mass/volume, person override, food portion, or category default).
- * Prevents fabricating a fake 100g assumption for unknown units.
- */
-function hasKnownUnitGrams(unit, food) {
-  const u = normalizeUnit(unit);
-  if (!u) return false;
-  if (isMassOrVolumeUnit(u)) return true;
-  if (!food) return false;
-  if (
-    food.person_portions &&
-    typeof food.person_portions[u] === "number" &&
-    food.person_portions[u] > 0
-  ) {
-    return true;
+function localizeExternalSkippedReason(reason, lang) {
+  switch (reason) {
+    case "category_filtered":
+      return t(lang, "search_ext_skipped_category");
+    case "no_providers":
+      return t(lang, "search_ext_skipped_unavailable");
+    case "disabled":
+      return t(lang, "search_ext_skipped_disabled");
+    default:
+      return "";
   }
-  if (
-    food.food_portions &&
-    typeof food.food_portions[u] === "number" &&
-    food.food_portions[u] > 0
-  ) {
-    return true;
-  }
-  const cat = String(food.category || "other").toLowerCase();
-  const catPortions = CATEGORY_UNIT_DEFAULTS_G[cat];
-  if (catPortions && typeof catPortions[u] === "number" && catPortions[u] > 0) {
-    return true;
-  }
-  if (
-    typeof CATEGORY_UNIT_DEFAULTS_G.other?.[u] === "number" &&
-    CATEGORY_UNIT_DEFAULTS_G.other[u] > 0
-  ) {
-    return true;
-  }
-  return false;
 }
 
 /**
@@ -256,6 +231,8 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
   let query = String(opts.initialQuery ?? "");
   let results = [];
   let status = "idle"; // "idle" | "loading" | "empty" | "results" | "error"
+  let onlineRefining = false;
+  let externalSkippedReason = null;
   let errorMsg = "";
   let validationError = "";
 
@@ -318,16 +295,6 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
           aria-label="${escapeHtml(t(lang, "search_btn"))}"
           title="${escapeHtml(t(lang, "search_btn"))}"
         >${searchBtnContent}</button>
-        ${
-          allowExternal
-            ? `<button
-                 type="button"
-                 class="secondary"
-                 data-fp-action="search-external"
-                 aria-label="${escapeHtml(t(lang, "recipe_search_online_btn"))}"
-               >${escapeHtml(t(lang, "recipe_search_online_btn"))}</button>`
-            : ""
-        }
         ${
           allowBarcode
             ? `<button
@@ -507,9 +474,9 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
           lang
         );
         selectedEl.innerHTML = `
+          ${renderFoodSourceIcon(selectedFood, lang)}
           <strong>${escapeHtml(name)}</strong>
           ${selectedFood.brand ? `<span class="pill">${escapeHtml(selectedFood.brand)}</span>` : ""}
-          ${isRecipeItem(selectedFood) ? renderRecipeBadge(lang) : ""}
           <span class="pill good tabular">${escapeHtml(kcal100)} kcal (${escapeHtml(t(lang, "per_100g"))})</span>
           ${sugars100 ? `<span class="pill tabular">${escapeHtml(sugars100)}</span>` : ""}
           <button
@@ -544,12 +511,22 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
   const renderStatusAndResults = () => {
     if (!statusEl || !resultsEl) return;
 
-    // 1. Explicit status indicator (loading / empty / error / idle)
-    if (status === "loading") {
+    // 1. Explicit status indicator (loading / online-refining / empty / error / skipped / idle)
+    const skippedText =
+      !onlineRefining && status === "results" && externalSkippedReason
+        ? localizeExternalSkippedReason(externalSkippedReason, lang)
+        : "";
+    if (status === "loading" || (onlineRefining && results.length > 0)) {
+      const labelKey =
+        onlineRefining && results.length > 0
+          ? "picker_searching_online"
+          : "vault_searching";
       statusEl.setAttribute("role", "status");
       statusEl.innerHTML = `
-        <span class="spinner" aria-hidden="true"></span>
-        <span>${escapeHtml(t(lang, "vault_searching"))}</span>
+        <span class="food-picker-online-status">
+          <span class="spinner" aria-hidden="true"></span>
+          <span>${escapeHtml(t(lang, labelKey))}</span>
+        </span>
       `;
       statusEl.hidden = false;
     } else if (status === "error") {
@@ -560,7 +537,13 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
       statusEl.hidden = false;
     } else if (status === "empty") {
       statusEl.setAttribute("role", "status");
-      statusEl.textContent = t(lang, "vault_no_matches");
+      statusEl.textContent = skippedText
+        ? `${t(lang, "vault_no_matches")} (${skippedText})`
+        : t(lang, "vault_no_matches");
+      statusEl.hidden = false;
+    } else if (skippedText) {
+      statusEl.setAttribute("role", "status");
+      statusEl.innerHTML = `<span class="hint-text">${escapeHtml(skippedText)}</span>`;
       statusEl.hidden = false;
     } else {
       statusEl.innerHTML = "";
@@ -574,6 +557,8 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
       trimmedQuery.length >= minQueryLength &&
       (status === "results" || status === "empty" || status === "error");
 
+    resultsEl.classList.toggle("is-refining", Boolean(onlineRefining && results.length > 0));
+
     if (
       status === "loading" ||
       status === "idle" ||
@@ -585,6 +570,8 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
     }
 
     const selectedId = selectedFood?.food_id || null;
+    const atwaterLabel = t(lang, "atwater_warning");
+    const overrideLabel = t(lang, "override_badge");
     const hitsHtml = results
       .map((food, idx) => {
         const isSel = Boolean(
@@ -594,9 +581,7 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
         const m100 = food.macros_per_100g || {};
         const kcalText = `${formatNumber(round1(m100.kcal || 0), lang, 1)} kcal (${t(lang, "per_100g")})`;
         const sugarsText = formatSugarsInline(m100.sugars_g, lang);
-        const macroText = !compact
-          ? formatMacroShort(m100, lang, { includeSugars: false })
-          : "";
+        const macroText = formatMacroShort(m100, lang, { includeSugars: false });
         const metaParts = [kcalText];
         if (sugarsText) metaParts.push(sugarsText);
         if (macroText) metaParts.push(macroText);
@@ -611,10 +596,12 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
             data-fp-idx="${idx}"
           >
             <div>
-              <div>
+              <div class="controls-row">
+                ${renderFoodSourceIcon(food, lang)}
                 <strong>${escapeHtml(localizedFoodName(food, lang))}</strong>
-                ${food.brand ? ` <span class="pill">${escapeHtml(food.brand)}</span>` : ""}
-                ${isRecipeItem(food) ? ` ${renderRecipeBadge(lang)}` : ""}
+                ${food.brand ? `<span class="pill">${escapeHtml(food.brand)}</span>` : ""}
+                ${food.has_override ? `<span title="${escapeHtml(overrideLabel)}" aria-label="${escapeHtml(overrideLabel)}">★</span>` : ""}
+                ${food.atwater_warning ? `<span title="${escapeHtml(atwaterLabel)}" aria-label="${escapeHtml(atwaterLabel)}">⚠️</span>` : ""}
               </div>
               <div class="meal-item-meta tabular">${escapeHtml(metaParts.join(" · "))}</div>
             </div>
@@ -652,6 +639,8 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
     }
     results = [];
     status = "idle";
+    onlineRefining = false;
+    externalSkippedReason = null;
     errorMsg = "";
     renderStatusAndResults();
   };
@@ -689,8 +678,8 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
     }
   };
 
-  const runSearch = async (includeExternal = false) => {
-    // Always cancel any queued local debounce before an immediate search so a stale
+  const runSearch = async (mode = allowExternal ? "auto" : false) => {
+    // Always cancel any queued debounce before an immediate search so a stale
     // timer can never overwrite fresh online or Enter-triggered results.
     clearPendingDebounce();
     if (destroyed) return [];
@@ -703,7 +692,11 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
     }
 
     const seq = ++reqSeq;
+    const isUnifiedAuto = allowExternal && mode === "auto";
+    const runExtDirect = allowExternal && mode === true;
     status = "loading";
+    onlineRefining = false;
+    externalSkippedReason = null;
     errorMsg = "";
     renderStatusAndResults();
 
@@ -711,23 +704,61 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
       if (!api || typeof api.searchFoods !== "function") {
         throw new Error("Food search API unavailable");
       }
-      const searchOpts = {
-        limit: includeExternal ? externalLimit : localLimit,
+      const baseOpts = {
+        limit: runExtDirect ? externalLimit : localLimit,
         offset: 0,
+        ...(category ? { category } : {}),
       };
-      if (category) {
-        searchOpts.category = category;
-      }
-      const resp = await api.searchFoods(
+      const stage1Resp = await api.searchFoods(
         personId,
         trimmed,
-        Boolean(includeExternal),
-        searchOpts
+        Boolean(runExtDirect),
+        baseOpts
       );
       if (destroyed || seq !== reqSeq) return [];
 
-      results = Array.isArray(resp?.foods) ? resp.foods : [];
-      status = results.length > 0 ? "results" : "empty";
+      results = Array.isArray(stage1Resp?.foods) ? stage1Resp.foods : [];
+
+      if (isUnifiedAuto) {
+        onlineRefining = true;
+        status = results.length > 0 ? "results" : "loading";
+        renderStatusAndResults();
+
+        try {
+          const extOpts = {
+            limit: externalLimit,
+            offset: 0,
+            ...(category ? { category } : {}),
+          };
+          const stage2Resp = await api.searchFoods(personId, trimmed, true, extOpts);
+          if (destroyed || seq !== reqSeq) return [];
+          onlineRefining = false;
+          results = Array.isArray(stage2Resp?.foods) ? stage2Resp.foods : results;
+          externalSkippedReason =
+            stage2Resp?.external_searched === false
+              ? stage2Resp?.external_skipped_reason || null
+              : null;
+          status = results.length > 0 ? "results" : "empty";
+        } catch (_extErr) {
+          if (destroyed || seq !== reqSeq) return [];
+          onlineRefining = false;
+          if (results.length > 0) {
+            externalSkippedReason = "no_providers";
+            status = "results";
+          } else {
+            results = [];
+            status = "error";
+            errorMsg = t(lang, "vault_search_failed");
+          }
+        }
+      } else {
+        externalSkippedReason =
+          runExtDirect && stage1Resp?.external_searched === false
+            ? stage1Resp?.external_skipped_reason || null
+            : null;
+        status = results.length > 0 ? "results" : "empty";
+      }
+
       if (autoSelectFirst && results.length > 0 && !selectedFood) {
         applySelectedFood(results[0], { notify: true });
       } else {
@@ -737,6 +768,7 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
     } catch (_err) {
       if (destroyed || seq !== reqSeq) return [];
       results = [];
+      onlineRefining = false;
       status = "error";
       errorMsg = t(lang, "vault_search_failed");
       renderStatusAndResults();
@@ -854,7 +886,10 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
       applySelectedFood(food, selectOpts);
     },
 
-    search(includeExternal = false) {
+    search(includeExternal) {
+      if (includeExternal === undefined) {
+        return runSearch(allowExternal ? "auto" : false);
+      }
       return runSearch(Boolean(includeExternal));
     },
   };
@@ -878,7 +913,7 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
         }
         debounceTimer = setTimeout(() => {
           debounceTimer = null;
-          runSearch(false);
+          runSearch(allowExternal ? "auto" : false);
         }, debounceMs);
       } else if (kind === "qty") {
         currentQty = Number(target.value || 0);
@@ -897,7 +932,16 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
       const target = ev.target;
       const kind = target?.getAttribute?.("data-fp-input");
       if (kind === "unit") {
-        currentUnit = normalizeUnit(target.value);
+        const prevUnit = currentUnit || "g";
+        const nextUnit = normalizeUnit(target.value);
+        currentQty = adaptQuantityForUnitSwitch(
+          currentQty,
+          prevUnit,
+          nextUnit,
+          selectedFood
+        );
+        currentUnit = nextUnit;
+        if (qtyInput) qtyInput.value = String(currentQty);
         renderPreview();
       } else if (kind === "state") {
         currentState = target.value || "unspecified";
@@ -918,7 +962,7 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
         if (ev.key === "Enter") {
           ev.preventDefault();
           clearPendingDebounce();
-          runSearch(defaultIncludeExternal);
+          runSearch(allowExternal ? "auto" : Boolean(defaultIncludeExternal));
           return;
         }
         if (ev.key === "ArrowDown" && resultsEl && !resultsEl.hidden) {
@@ -975,10 +1019,7 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
 
       if (action === "search-local") {
         clearPendingDebounce();
-        runSearch(allowExternal ? false : defaultIncludeExternal);
-      } else if (action === "search-external") {
-        clearPendingDebounce();
-        runSearch(true);
+        runSearch(allowExternal ? "auto" : Boolean(defaultIncludeExternal));
       } else if (action === "barcode") {
         callbacks.onBarcodeClick?.(handle);
       } else if (action === "cancel") {
@@ -1017,7 +1058,7 @@ export function mountFoodPicker(container, opts = {}, callbacks = {}) {
   syncSelectedControls();
   renderStatusAndResults();
   if (searchOnMount && query.trim().length >= minQueryLength) {
-    runSearch(defaultIncludeExternal);
+    runSearch(allowExternal ? (defaultIncludeExternal ? true : "auto") : false);
   }
 
   return handle;

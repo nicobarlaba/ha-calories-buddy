@@ -3,6 +3,7 @@ import { t } from "../i18n/index.js";
 import {
   UNIT_LABEL_KEYS,
   escapeHtml,
+  handleTwoTapConfirmClick,
   round1,
   shiftIsoDate,
   toLocalIsoDate,
@@ -251,20 +252,6 @@ export function renderShoppingView(
       </div>
     </div>
 
-    ${
-      shoppingState?.lastCommitResult
-        ? `<div class="toast success-toast" role="status">
-             <span>✅ ${escapeHtml(
-               t(lang, "shopping_committed_ok", {
-                 added: shoppingState.lastCommitResult.added_count ?? 0,
-                 skipped:
-                   shoppingState.lastCommitResult.skipped_duplicates_count ?? 0,
-               })
-             )}</span>
-           </div>`
-        : ""
-    }
-
     <div class="pills" style="justify-content: space-between; align-items: center;">
       <div class="controls-row">
         ${
@@ -507,7 +494,13 @@ export function renderShoppingView(
       if (delBtn) {
         const id = delBtn.getAttribute("data-item-id");
         if (draft?.draft_id && id) {
-          callbacks.onDeleteItem?.(draft.draft_id, id);
+          handleTwoTapConfirmClick(delBtn, {
+            lang,
+            confirmLabel: t(lang, "confirm_delete_btn"),
+            onConfirm: () => {
+              callbacks.onDeleteItem?.(draft.draft_id, id);
+            },
+          });
         }
       }
     },

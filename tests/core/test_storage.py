@@ -2077,3 +2077,161 @@ async def test_food_repo_lexical_matching_regressions(db: Database) -> None:
     )
     assert bottle_override_hit is not None and bottle_override_hit.food_id == "lex_orange"
 
+
+async def test_search_stop_words_zero_lex_drop_and_word_boundary_like(
+    db: Database,
+) -> None:
+    """Stop words are stripped for search tokens, zero-lex noise dropped, LIKE respects boundaries."""
+    food_repo = FoodRepository(db)
+    assert food_repo._extract_search_tokens("petto di pollo con olio") == [
+        "petto",
+        "pollo",
+        "olio",
+    ]
+    assert food_repo._extract_search_tokens("di") == ["di"]
+
+    await food_repo.upsert_global_foods_batch(
+        [
+            FoodItem(
+                food_id="wb_affettato",
+                name="Turkey Cold Cuts",
+                name_it="Affettato di Tacchino",
+                normalized_name=normalize_text("Turkey Cold Cuts"),
+                aliases=["affettato", "affettato di tacchino"],
+                category="poultry",
+                macros_per_100g=Macros(kcal=110, protein_g=21.0, carbs_g=1.0, fat_g=2.5),
+                verified=True,
+            ),
+            FoodItem(
+                food_id="wb_basmati",
+                name="Basmati Rice (Raw)",
+                name_it="Riso Basmati (Crudo)",
+                normalized_name=normalize_text("Basmati Rice (Raw)"),
+                aliases=["riso basmati"],
+                category="rice",
+                macros_per_100g=Macros(kcal=352, protein_g=8.5, carbs_g=77.7, fat_g=0.5),
+                verified=True,
+            ),
+            FoodItem(
+                food_id="wb_noise",
+                name="Unrelated Soup",
+                name_it="Zuppa Vegetale",
+                normalized_name=normalize_text("Unrelated Soup"),
+                aliases=["zuppa vegetale"],
+                brand="Alce Nero",
+                category="other",
+                macros_per_100g=Macros(kcal=40, protein_g=1.5, carbs_g=6.0, fat_g=1.0),
+                verified=True,
+            ),
+        ]
+    )
+
+    fetta_hits = await food_repo.search("fetta biscottata")
+    assert all(h.food_id != "wb_affettato" for h in fetta_hits)
+
+    smati_hits = await food_repo.search("smati")
+    assert any(h.food_id == "wb_basmati" for h in smati_hits)
+
+    # Query with stop-word + unrelated food must not leak brand-only/noise rows when lex == 0
+    noise_hits = await food_repo.search("alce pollo", brand=None)
+    assert all(h.food_id != "wb_noise" for h in noise_hits)
+
+
+async def test_seed_alias_disambiguation_cornetti_fragole_seppie(db: Database) -> None:
+    """Seed foods map Italian plurals without cross-food collisions."""
+    await seed_database_if_empty(db)
+    food_repo = FoodRepository(db)
+
+    cornetti_hit = await food_repo.find_best_match("cornetti")
+    assert cornetti_hit is not None
+    assert cornetti_hit.food_id == "seed_cornetto_plain"
+
+    berries = await food_repo.get_by_id("seed_berries")
+    assert berries is not None
+    assert "fragole" not in berries.aliases
+
+    squid = await food_repo.get_by_id("seed_squid_raw")
+    assert squid is not None
+    assert "seppie" not in squid.aliases
+
+    fragole_hits = await food_repo.search("fragole")
+    assert all(h.food_id != "seed_berries" for h in fragole_hits)
+
+
+async def test_get_effective_foods_by_barcodes_and_paginated_brand_sort(
+    db: Database,
+) -> None:
+    """Batch barcode lookup merges overrides; paginated browse/search supports brand & sort."""
+    food_repo = FoodRepository(db)
+    await food_repo.upsert_global_foods_batch(
+        [
+            FoodItem(
+                food_id="pg_oat_a",
+                name="Oat Crunch",
+                normalized_name="oat crunch",
+                brand="AlphaCo",
+                barcode_ean="8001110001",
+                category="grains",
+                macros_per_100g=Macros(kcal=380, protein_g=12.0, carbs_g=60.0, fat_g=9.0),
+                verified=True,
+            ),
+            FoodItem(
+                food_id="pg_oat_b",
+                name="Almond Protein Shake",
+                normalized_name="almond protein shake",
+                brand="BetaCo",
+                barcode_ean="8001110002",
+                category="beverage",
+                macros_per_100g=Macros(kcal=160, protein_g=25.0, carbs_g=8.0, fat_g=3.0),
+                verified=False,
+            ),
+            FoodItem(
+                food_id="pg_oat_c",
+                name="Butter Shortbread",
+                normalized_name="butter shortbread",
+                brand="AlphaCo",
+                category="bakery",
+                macros_per_100g=Macros(kcal=510, protein_g=5.0, carbs_g=62.0, fat_g=26.0),
+                verified=False,
+            ),
+        ]
+    )
+    profile_repo = ProfileRepository(db)
+    await profile_repo.upsert_person(
+        PersonProfile(
+            person_id="p_sort",
+            config_entry_id="entry_sort",
+            display_name="Tester",
+            language="en",
+        )
+    )
+    await food_repo.upsert_person_override(
+        PersonFoodOverride(
+            override_id="ovr_pg_a",
+            person_id="p_sort",
+            food_id="pg_oat_a",
+            preferred_alias="My Oat Crunch",
+        )
+    )
+
+    bc_map = await food_repo.get_effective_foods_by_barcodes(
+        ["8001110001", "8001110002", "999999"], person_id="p_sort"
+    )
+    assert set(bc_map.keys()) == {"8001110001", "8001110002"}
+    assert bc_map["8001110001"].preferred_alias == "My Oat Crunch"
+
+    brand_items, brand_total = await food_repo.list_foods_paginated(
+        person_id="p_sort", brand="AlphaCo", sort="kcal_desc"
+    )
+    assert brand_total == 2
+    assert [it.food_id for it in brand_items] == ["pg_oat_c", "pg_oat_a"]
+
+    by_kcal_asc, _ = await food_repo.list_foods_paginated(sort="kcal_asc")
+    assert [it.food_id for it in by_kcal_asc] == ["pg_oat_b", "pg_oat_a", "pg_oat_c"]
+
+    by_protein_desc, _ = await food_repo.list_foods_paginated(sort="protein_desc")
+    assert [it.food_id for it in by_protein_desc] == ["pg_oat_b", "pg_oat_a", "pg_oat_c"]
+
+    by_name_asc, _ = await food_repo.list_foods_paginated(sort="name_asc")
+    assert [it.food_id for it in by_name_asc] == ["pg_oat_b", "pg_oat_c", "pg_oat_a"]
+

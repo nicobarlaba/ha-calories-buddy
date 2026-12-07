@@ -104,7 +104,7 @@ function formatSignedRate(val, lang) {
   const num = Number(val);
   if (!Number.isFinite(num)) return "—";
   const sign = num > 0 ? "+" : "";
-  return `${sign}${formatNumber(num, lang, 2)} kg/wk`;
+  return `${sign}${formatNumber(num, lang, 2)} ${t(lang, "trends_rate_unit")}`;
 }
 
 function renderInlineGPerKg(val, lang) {
@@ -645,7 +645,7 @@ export function renderTrendsView(
           </div>
           ${
             eva.eta_date
-              ? `<div class="kpi-sub">${escapeHtml(t(lang, "trends_eta_label"))}: <strong>${escapeHtml(formatDateShort(eva.eta_date, lang))}</strong>${eva.eta_weeks != null ? ` (${escapeHtml(formatNumber(eva.eta_weeks, lang, 1))}w)` : ""}</div>`
+              ? `<div class="kpi-sub">${escapeHtml(t(lang, "trends_eta_label"))}: <strong>${escapeHtml(formatDateShort(eva.eta_date, lang))}</strong>${eva.eta_weeks != null ? ` (${escapeHtml(formatNumber(eva.eta_weeks, lang, 1))}${escapeHtml(t(lang, "trends_weeks_short"))})` : ""}</div>`
               : eva.target_weight_kg
                 ? `<div class="kpi-sub">${escapeHtml(t(lang, "trends_goal_label"))}: ${escapeHtml(formatNumber(eva.target_weight_kg, lang, 1))} kg</div>`
                 : ""

@@ -1,4 +1,4 @@
-/** HA Calories Buddy Custom Lovelace Card v0.4.1 (Zero-Build Persistent Shell ES Web Component) */
+/** HA Calories Buddy Custom Lovelace Card v0.4.2 (Zero-Build Persistent Shell ES Web Component) */
 import { CaloriesBuddyApi } from "./api.js";
 import "./components/card-editor.js";
 import { createDiaryController } from "./controllers/diary-controller.js";
@@ -98,12 +98,11 @@ class HaCaloriesBuddyCard extends HTMLElement {
           </div>
         </div>
         <div id="error-banner-host" role="alert" aria-live="assertive"></div>
-        <div id="toast-host" role="status" aria-live="polite"></div>
         <div id="bootstrap-host"></div>
         <div id="tabs-bar" class="tabs" role="tablist" hidden>${tabsHtml}</div>
         <div id="view-host" role="tabpanel" aria-labelledby="tab-diary" hidden></div>
       </ha-card>
-    </div><div id="modal-host"></div>`;
+    </div><div id="toast-host" class="toast-host" role="status" aria-live="polite"></div><div id="modal-host"></div>`;
 
     const $ = (sel) => this.shadowRoot.querySelector(sel);
     this._cardRoot = $("#card-root");

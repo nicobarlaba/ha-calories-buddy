@@ -31,6 +31,7 @@ _LOGGER = get_logger(__name__)
 USER_AGENT = "ha-calories-buddy/0.1 (Home Assistant Custom Integration)"
 OFF_PRODUCT_URL = "https://world.openfoodfacts.org/api/v2/product/{ean}.json"
 OFF_SEARCH_URL = "https://world.openfoodfacts.org/cgi/search.pl"
+OFF_SEARCH_URL_IT = "https://it.openfoodfacts.org/cgi/search.pl"
 
 _TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503})
 _DEFAULT_CACHE_MAX_ENTRIES = 512
@@ -41,9 +42,10 @@ _DEFAULT_BACKOFF_BASE_S = 0.4
 _MAX_PORTION_GRAMS = 5000.0
 
 _OFF_FIELDS = (
-    "code,product_name,product_name_it,product_name_en,brands,"
-    "nutriments,serving_quantity,serving_size,product_quantity,"
-    "product_quantity_unit,quantity,categories_tags"
+    "code,product_name,product_name_it,product_name_en,generic_name,generic_name_it,"
+    "generic_name_en,brands,nutriments,serving_quantity,serving_size,product_quantity,"
+    "product_quantity_unit,quantity,categories_tags,countries_tags,unique_scans_n,"
+    "popularity_key,completeness"
 )
 
 _MULTIPACK_RE = re.compile(
@@ -75,6 +77,48 @@ _BEVERAGE_NAME_TOKENS = frozenset(
         "juices",
         "cappuccino",
         "spritz",
+    }
+)
+_ALCOHOL_CATEGORY_TAGS = frozenset(
+    {
+        "en:beers",
+        "en:wines",
+        "en:alcoholic-beverages",
+        "en:spirits",
+        "en:liqueurs",
+        "en:ciders",
+    }
+)
+_ALCOHOL_NAME_TOKENS = frozenset(
+    {
+        "birra",
+        "birre",
+        "beer",
+        "beers",
+        "vino",
+        "vini",
+        "wine",
+        "wines",
+        "prosecco",
+        "spumante",
+        "champagne",
+        "spritz",
+        "liquore",
+        "liqueur",
+        "amaro",
+        "whisky",
+        "whiskey",
+        "rum",
+        "vodka",
+        "gin",
+        "tequila",
+        "brandy",
+        "cognac",
+        "grappa",
+        "aperitivo",
+        "vermouth",
+        "cider",
+        "sidro",
     }
 )
 
@@ -423,13 +467,17 @@ class OpenFoodFactsProvider:
 
         return None, False
 
-    async def lookup_barcode(self, ean: str) -> FoodItem | None:
+    async def lookup_barcode(
+        self, ean: str, language: str = "it"
+    ) -> FoodItem | None:
         """Fetch product details from Open Food Facts by EAN/UPC code."""
         clean_ean = re.sub(r"\D", "", ean)
         if not clean_ean:
             return None
 
-        cached = self._barcode_cache.get(clean_ean)
+        norm_lang = language.strip().lower() or "it"
+        cache_key = f"{clean_ean}:{norm_lang}"
+        cached = self._barcode_cache.get(cache_key)
         if not isinstance(cached, _CacheMissType):
             return cached
 
@@ -443,15 +491,15 @@ class OpenFoodFactsProvider:
         )
         if payload is None:
             if is_definitive_miss:
-                self._barcode_cache.set(clean_ean, None, self._negative_ttl_s)
+                self._barcode_cache.set(cache_key, None, self._negative_ttl_s)
             return None
 
         item: FoodItem | None = None
         if payload.get("status") == 1 and isinstance(payload.get("product"), dict):
-            item = self._product_to_food_item(payload["product"], language="it")
+            item = self._product_to_food_item(payload["product"], language=norm_lang)
 
         ttl = self._hit_ttl_s if item is not None else self._negative_ttl_s
-        self._barcode_cache.set(clean_ean, item, ttl)
+        self._barcode_cache.set(cache_key, item, ttl)
         return item
 
     async def search(
@@ -475,16 +523,22 @@ class OpenFoodFactsProvider:
         if not isinstance(cached, _CacheMissType):
             return list(cached)
 
+        search_url = OFF_SEARCH_URL_IT if norm_lang == "it" else OFF_SEARCH_URL
+        fetch_page_size = min(40, max(15, safe_limit * 3))
         params: dict[str, str | int] = {
             "search_terms": terms,
             "search_simple": 1,
             "action": "process",
             "json": 1,
-            "page_size": safe_limit,
+            "sort_by": "unique_scans_n",
+            "page_size": fetch_page_size,
             "fields": _OFF_FIELDS,
         }
+        if norm_lang == "it":
+            params["lc"] = "it"
+            params["cc"] = "it"
         payload, is_definitive_miss = await self._get_json(
-            OFF_SEARCH_URL,
+            search_url,
             params=params,
             event_prefix="off_search",
             rate_limited=True,
@@ -503,7 +557,9 @@ class OpenFoodFactsProvider:
         for prod in products:
             if not isinstance(prod, dict):
                 continue
-            item = self._product_to_food_item(prod, language=language)
+            item = self._product_to_food_item(
+                prod, language=norm_lang, strict_sanity=True
+            )
             if item is not None:
                 items.append(item)
             if len(items) >= safe_limit:
@@ -515,21 +571,24 @@ class OpenFoodFactsProvider:
 
     @staticmethod
     def _product_to_food_item(
-        product: dict[str, Any], language: str
+        product: dict[str, Any],
+        language: str,
+        *,
+        strict_sanity: bool = False,
     ) -> FoodItem | None:
         nutriments = product.get("nutriments")
         if not isinstance(nutriments, dict):
             return None
 
-        name = (
-            product.get(f"product_name_{language}")
-            or product.get("product_name_it")
-            or product.get("product_name_en")
-            or product.get("product_name")
-        )
+        raw_lang = product.get(f"product_name_{language}") if language else None
+        raw_it = product.get("product_name_it")
+        raw_en = product.get("product_name_en")
+        raw_default = product.get("product_name")
+        name = raw_lang or raw_it or raw_en or raw_default
         if not isinstance(name, str) or not name.strip():
             return None
         name = name.strip()
+        name_it = raw_it.strip() if isinstance(raw_it, str) and raw_it.strip() else None
 
         kcal = _to_float(nutriments.get("energy-kcal_100g"))
         if kcal is None:
@@ -544,9 +603,37 @@ class OpenFoodFactsProvider:
         fat = _to_float(nutriments.get("fat_100g"))
         fiber = _to_float(nutriments.get("fiber_100g"))
         sugars = _to_float(nutriments.get("sugars_100g"))
+        alcohol_raw = _to_float(nutriments.get("alcohol_100g"))
+        alcohol_g = (
+            round(alcohol_raw, 1)
+            if alcohol_raw is not None and 0.0 < alcohol_raw <= 80.0
+            else None
+        )
 
         if kcal is None or protein is None or carbs is None or fat is None:
             return None
+
+        if strict_sanity and (
+            kcal > 950.0
+            or protein > 100.5
+            or carbs > 100.5
+            or fat > 100.5
+            or (protein + carbs + fat) > 105.0
+            or (kcal == 0.0 and (protein + carbs + fat) > 5.0)
+            or (fiber is not None and fiber > 100.5)
+            or (sugars is not None and sugars > 100.5)
+        ):
+            return None
+
+        tags = product.get("categories_tags") or []
+        if not isinstance(tags, list):
+            tags = []
+        tags_list = [str(t) for t in tags]
+        lower_tags = {t.lower() for t in tags_list}
+        name_tokens = frozenset(normalize_text(name).split())
+        is_alcoholic = bool(lower_tags & _ALCOHOL_CATEGORY_TAGS) or bool(
+            name_tokens & _ALCOHOL_NAME_TOKENS
+        )
 
         macros = Macros(
             kcal=round(kcal, 1),
@@ -556,7 +643,21 @@ class OpenFoodFactsProvider:
             fiber_g=round(fiber, 1) if fiber is not None else None,
             sugars_g=round(sugars, 1) if sugars is not None else None,
         )
-        atwater = check_atwater(macros, LabelStandard.EU)
+        atwater = check_atwater(
+            macros,
+            LabelStandard.EU,
+            alcohol_g=alcohol_g,
+            is_alcoholic_beverage=is_alcoholic,
+        )
+        if (
+            strict_sanity
+            and not is_alcoholic
+            and alcohol_g is None
+            and atwater.expected_kcal > 30.0
+            and atwater.delta_kcal > 200.0
+            and atwater.delta_pct > 0.65
+        ):
+            return None
 
         brands_raw = product.get("brands")
         brand = (
@@ -567,11 +668,26 @@ class OpenFoodFactsProvider:
         barcode_raw = product.get("code")
         barcode = str(barcode_raw).strip() if barcode_raw else None
 
-        tags = product.get("categories_tags") or []
-        if not isinstance(tags, list):
-            tags = []
-        category, state = _infer_category_and_state(name, [str(t) for t in tags])
+        category, state = _infer_category_and_state(name, tags_list)
         yield_factor = default_yield_for_category(category)
+
+        alias_candidates = [
+            name,
+            raw_it,
+            raw_en,
+            raw_default,
+            product.get("generic_name"),
+            product.get("generic_name_it"),
+        ]
+        aliases = list(
+            dict.fromkeys(
+                norm
+                for cand in alias_candidates
+                if isinstance(cand, str)
+                and cand.strip()
+                and (norm := normalize_text(cand))
+            )
+        )
 
         food_id = f"off_{barcode}" if barcode else f"off_{uuid.uuid4().hex[:12]}"
         portions = OpenFoodFactsProvider._extract_portions(food_id, product, category)
@@ -579,8 +695,9 @@ class OpenFoodFactsProvider:
         return FoodItem(
             food_id=food_id,
             name=name,
+            name_it=name_it,
             normalized_name=normalize_text(name),
-            aliases=[normalize_text(name)],
+            aliases=aliases or [normalize_text(name)],
             brand=brand,
             barcode_ean=barcode,
             category=category,

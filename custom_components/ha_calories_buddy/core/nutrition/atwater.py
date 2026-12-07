@@ -26,11 +26,16 @@ def check_atwater(
     label_standard: LabelStandard = LabelStandard.EU,
     tolerance_pct: float = DEFAULT_TOLERANCE_PCT,
     tolerance_kcal: float = DEFAULT_TOLERANCE_KCAL,
+    *,
+    alcohol_g: float | None = None,
+    is_alcoholic_beverage: bool = False,
 ) -> AtwaterResult:
     """Validate declared kcal against macro-derived expected energy.
 
     - EU standard: carbohydrates represent available (net) carbs; fiber adds ~2 kcal/g.
     - US standard: carbohydrates represent total carbs including fiber; net carbs = C - Fiber.
+    - Alcohol adds ~7 kcal/g when declared; unlabelled alcoholic beverages do not trigger
+      false-positive energy warnings when declared kcal exceeds macro-only energy.
     - Sugars are a sub-quota of carbohydrates and are never added separately to kcal;
       sugars exceeding available carbs by more than 1.0g flag an inconsistency warning.
     """
@@ -41,11 +46,13 @@ def check_atwater(
         available_carbs = macros.carbs_g
 
     fiber_kcal = 2.0 * fiber if macros.fiber_g is not None else 0.0
+    alcohol_kcal = 7.0 * alcohol_g if alcohol_g is not None and alcohol_g > 0.0 else 0.0
     expected = (
         4.0 * macros.protein_g
         + 4.0 * available_carbs
         + 9.0 * macros.fat_g
         + fiber_kcal
+        + alcohol_kcal
     )
 
     declared = macros.kcal
@@ -54,6 +61,13 @@ def check_atwater(
 
     # Skip zero-calorie beverages/condiments where tiny rounding causes high relative %
     if declared < 5.0 and expected < 5.0:
+        warning = False
+    elif (
+        is_alcoholic_beverage
+        and (alcohol_g is None or alcohol_g <= 0.0)
+        and declared >= expected
+        and declared <= 400.0
+    ):
         warning = False
     else:
         threshold = max(tolerance_kcal, tolerance_pct * expected)

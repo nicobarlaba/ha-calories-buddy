@@ -289,19 +289,34 @@ class USDAProvider:
         if sugars_val is None:
             sugars_val = nutrients.get(NUTRIENT_SUGARS_NLEA)
 
-        macros = Macros(
+        total_carbs = round(nutrients[NUTRIENT_CARBS], 1)
+        fiber_val = (
+            round(nutrients[NUTRIENT_FIBER], 1)
+            if NUTRIENT_FIBER in nutrients
+            else None
+        )
+        raw_macros = Macros(
             kcal=round(nutrients[NUTRIENT_ENERGY_KCAL], 1),
             protein_g=round(nutrients[NUTRIENT_PROTEIN], 1),
-            carbs_g=round(nutrients[NUTRIENT_CARBS], 1),
+            carbs_g=total_carbs,
             fat_g=round(nutrients[NUTRIENT_FAT], 1),
-            fiber_g=(
-                round(nutrients[NUTRIENT_FIBER], 1)
-                if NUTRIENT_FIBER in nutrients
-                else None
-            ),
+            fiber_g=fiber_val,
             sugars_g=round(sugars_val, 1) if sugars_val is not None else None,
         )
-        atwater = check_atwater(macros, LabelStandard.US)
+        atwater = check_atwater(raw_macros, LabelStandard.US)
+        net_carbs = (
+            max(0.0, round(total_carbs - fiber_val, 1))
+            if fiber_val is not None
+            else total_carbs
+        )
+        macros = Macros(
+            kcal=raw_macros.kcal,
+            protein_g=raw_macros.protein_g,
+            carbs_g=net_carbs,
+            fat_g=raw_macros.fat_g,
+            fiber_g=raw_macros.fiber_g,
+            sugars_g=raw_macros.sugars_g,
+        )
 
         lower_name = name.lower()
         state = PreparationState.RAW
@@ -334,7 +349,7 @@ class USDAProvider:
             category=category,
             preparation_state=state,
             macros_per_100g=macros,
-            label_standard=LabelStandard.US,
+            label_standard=LabelStandard.EU,
             yield_factor=default_yield_for_category(category),
             source=FoodSource.USDA,
             verified=False,

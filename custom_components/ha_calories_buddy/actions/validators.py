@@ -23,6 +23,7 @@ _PREFERENCE_STANCES = (
 _FEEDBACK_RATINGS = ("like", "dislike", "never_suggest")
 _BUDGET_MODES = ("auto", "remaining", "slot")
 _FOOD_SCOPES = ("global", "person")
+_FOOD_SEARCH_SORTS = ("relevance", "name_asc", "kcal_asc", "kcal_desc", "protein_desc")
 _WORKOUT_ACTIVITY_TYPES = (
     "strength",
     "cardio",
@@ -317,4 +318,5 @@ preference_stance_str = enum_value(_PREFERENCE_STANCES)
 feedback_rating_str = enum_value(_FEEDBACK_RATINGS)
 budget_mode_str = enum_value(_BUDGET_MODES)
 food_scope_str = enum_value(_FOOD_SCOPES)
+food_search_sort_str = enum_value(_FOOD_SEARCH_SORTS)
 workout_activity_type_str = enum_value(_WORKOUT_ACTIVITY_TYPES)

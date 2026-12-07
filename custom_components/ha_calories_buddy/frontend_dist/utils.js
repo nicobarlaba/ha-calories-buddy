@@ -534,3 +534,108 @@ export function getDefaultUnitAndQty(food, { preferGramsForBulk = false } = {}) 
   }
   return { unit: "g", quantity: 100 };
 }
+
+export function hasKnownUnitGrams(unit, food) {
+  const u = String(unit || "").trim().toLowerCase();
+  if (!u) return false;
+  if (isMassOrVolumeUnit(u)) return true;
+  if (!food) return false;
+  if (
+    food.person_portions &&
+    typeof food.person_portions[u] === "number" &&
+    food.person_portions[u] > 0
+  ) {
+    return true;
+  }
+  if (
+    food.food_portions &&
+    typeof food.food_portions[u] === "number" &&
+    food.food_portions[u] > 0
+  ) {
+    return true;
+  }
+  const cat = String(food.category || "other").toLowerCase();
+  const catPortions = CATEGORY_UNIT_DEFAULTS_G[cat];
+  if (catPortions && typeof catPortions[u] === "number" && catPortions[u] > 0) {
+    return true;
+  }
+  if (
+    typeof CATEGORY_UNIT_DEFAULTS_G.other?.[u] === "number" &&
+    CATEGORY_UNIT_DEFAULTS_G.other[u] > 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function _roundAdaptedDiscreteQty(val) {
+  if (!Number.isFinite(val) || val <= 0) return 1;
+  if (val >= 3) return Math.max(1, Math.round(val));
+  const half = Math.round(val * 2) / 2;
+  return Math.max(0.5, half);
+}
+
+export function adaptQuantityForUnitSwitch(
+  currentQty,
+  prevUnit,
+  nextUnit,
+  food = null,
+  opts = {}
+) {
+  const prev = String(prevUnit || "g").trim().toLowerCase() || "g";
+  const next = String(nextUnit || "g").trim().toLowerCase() || "g";
+  const qtyNum = Number(currentQty);
+  const validQty = Number.isFinite(qtyNum) && qtyNum > 0;
+  if (prev === next) {
+    return validQty ? qtyNum : next === "g" || next === "ml" ? 100 : 1;
+  }
+
+  const prevIsBaseWeight = prev === "g" || prev === "ml";
+  const nextIsBaseWeight = next === "g" || next === "ml";
+
+  if (validQty && hasKnownUnitGrams(prev, food) && hasKnownUnitGrams(next, food)) {
+    const gramsTotal = qtyNum * getFoodUnitGrams(prev, food);
+    const nextUnitGrams = getFoodUnitGrams(next, food);
+    if (gramsTotal > 0 && nextUnitGrams > 0) {
+      const rawNext = gramsTotal / nextUnitGrams;
+      if (nextIsBaseWeight) {
+        return Math.max(1, Math.round(rawNext));
+      }
+      if (next === "kg" || next === "l" || next === "lb" || next === "oz") {
+        return Math.max(0.1, round1(rawNext));
+      }
+      if (
+        prevIsBaseWeight &&
+        opts?.snapSmallDiscrete !== false &&
+        rawNext >= 0.45 &&
+        rawNext <= 1.25
+      ) {
+        return 1;
+      }
+      return _roundAdaptedDiscreteQty(rawNext);
+    }
+  }
+
+  if (nextIsBaseWeight) return 100;
+  if (prevIsBaseWeight) return 1;
+  if (next === "kg" || next === "l" || next === "oz" || next === "lb") return 1;
+  return 1;
+}
+
+export function renderFoodSourceIcon(food, lang = "en") {
+  if (!food) return "";
+  const rawSource = String(food.source || "").trim().toLowerCase();
+  let icon = "📚";
+  let label = t(lang, "source_icon_archive");
+  if (rawSource === "recipe" || isRecipeItem(food)) {
+    icon = "📖";
+    label = t(lang, "source_icon_recipe");
+  } else if (rawSource === "open_food_facts" || rawSource === "usda") {
+    icon = "🌐";
+    label = t(lang, "source_icon_online");
+  } else if (rawSource === "llm_estimated") {
+    icon = "✨";
+    label = t(lang, "source_icon_ai");
+  }
+  return `<span class="food-source-icon" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">${icon}</span>`;
+}

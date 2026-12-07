@@ -757,15 +757,18 @@ export const CARD_STYLES = `
     padding: 16px;
   }
   .modal-panel {
+    display: flex;
+    flex-direction: column;
     background: var(--ha-card-background, var(--card-background-color, #fff));
     color: var(--primary-text-color);
     border: 1px solid var(--divider-color, rgba(127, 127, 127, 0.24));
     border-radius: 12px;
-    padding: 16px;
+    padding: 0;
     width: min(540px, 100%);
     max-width: 100%;
     max-height: 90vh;
-    overflow-y: auto;
+    max-height: 90dvh;
+    overflow: hidden;
     box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
   }
   .modal-header {
@@ -773,7 +776,10 @@ export const CARD_STYLES = `
     justify-content: space-between;
     align-items: center;
     gap: 8px;
-    margin-bottom: 12px;
+    flex: 0 0 auto;
+    padding: 16px 16px 12px;
+    margin-bottom: 0;
+    border-bottom: 1px solid var(--divider-color, rgba(127, 127, 127, 0.16));
     font-weight: 600;
     font-size: 1.05rem;
   }
@@ -798,13 +804,24 @@ export const CARD_STYLES = `
     display: flex;
     flex-direction: column;
     gap: 10px;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 12px 16px;
   }
   .modal-footer {
     display: flex;
     justify-content: flex-end;
     gap: 8px;
     flex-wrap: wrap;
-    margin-top: 12px;
+    flex: 0 0 auto;
+    padding: 12px 16px 16px;
+    margin-top: 0;
+    border-top: 1px solid var(--divider-color, rgba(127, 127, 127, 0.16));
+  }
+  .modal-footer:empty {
+    display: none;
   }
   .food-picker {
     display: flex;
@@ -854,6 +871,26 @@ export const CARD_STYLES = `
     font-size: 0.8rem;
     color: var(--secondary-text-color);
     padding: 6px 2px;
+  }
+  .food-picker-results.is-refining {
+    opacity: 0.72;
+    transition: opacity 0.15s ease;
+  }
+  .food-picker-online-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.78rem;
+    color: var(--secondary-text-color);
+  }
+  .food-source-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.86em;
+    line-height: 1;
+    opacity: 0.88;
+    flex-shrink: 0;
   }
   .food-picker-preview {
     font-size: 0.8rem;
@@ -923,17 +960,35 @@ export const CARD_STYLES = `
     align-items: center;
     margin-bottom: 8px;
   }
+  .toast-host {
+    position: fixed;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    z-index: 1001;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    max-width: min(92vw, 440px);
+    width: max-content;
+  }
   .toast {
+    pointer-events: auto;
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: 8px;
     padding: 8px 12px;
-    border-radius: 8px;
-    background: var(--secondary-background-color, rgba(127, 127, 127, 0.16));
+    border-radius: 10px;
+    background: var(--ha-card-background, var(--card-background-color, #fff));
+    border: 1px solid var(--divider-color, rgba(127, 127, 127, 0.24));
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24);
     color: var(--primary-text-color);
-    margin-bottom: 10px;
+    margin: 0;
     font-size: 0.86rem;
+    max-width: 100%;
   }
   .error-banner {
     display: flex;
@@ -1320,6 +1375,11 @@ export const CARD_STYLES = `
       gap: 3px;
     }
   }
+  @media (max-width: 520px) {
+    #modal-host .form-grid {
+      grid-template-columns: 1fr;
+    }
+  }
   @media (max-width: 480px) {
     ha-card {
       padding: 12px;
@@ -1336,6 +1396,12 @@ export const CARD_STYLES = `
     .modal-close-btn {
       min-height: 44px;
       min-width: 44px;
+    }
+    input:not([type="checkbox"]):not([type="radio"]),
+    select,
+    textarea {
+      font-size: 16px;
+      min-height: 44px;
     }
     .workout-day-cell {
       min-width: 0;

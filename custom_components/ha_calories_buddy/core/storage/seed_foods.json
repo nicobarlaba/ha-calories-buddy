@@ -1413,7 +1413,6 @@
     "aliases": [
       "mirtilli",
       "frutti di bosco",
-      "fragole",
       "berries",
       "blueberries"
     ],
@@ -1956,7 +1955,6 @@
     "name": "Green Beans (Raw)",
     "aliases": [
       "fagiolini",
-      "cornetti",
       "green beans"
     ],
     "category": "vegetables",
@@ -4724,7 +4722,6 @@
       "squid / calamari (raw)",
       "calamari",
       "totani",
-      "seppie",
       "squid",
       "calamari raw"
     ],
@@ -7626,9 +7623,11 @@
     "name": "Plain Croissant / Cornetto",
     "aliases": [
       "cornetto",
+      "cornetti",
       "cornetto vuoto",
       "croissant",
       "brioche",
+      "brioches",
       "brioche vuota",
       "plain croissant"
     ],

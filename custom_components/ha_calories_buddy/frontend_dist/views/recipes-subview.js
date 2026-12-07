@@ -1,11 +1,13 @@
 /** Homemade Composite Recipes Sub-View: CRUD editor, food-picker lookup, live nutrition preview with sugars, pagination & lazy details */
 import { t } from "../i18n/index.js";
 import {
+  adaptQuantityForUnitSwitch,
   escapeHtml,
   estimateGramsForFoodUnit,
   formatMacroShort,
   formatNumber,
   formatSugarsInline,
+  formatUnitLabel,
   getDefaultUnitAndQty,
   getUnitOptionsForFood,
   localizedFoodName,
@@ -205,7 +207,7 @@ export function renderRecipeDetailsBodyHtml(
       const sug = formatSugarsInline(ing.macros?.sugars_g, lang);
       return `
         <div class="meal-item-row">
-          <span><strong>${escapeHtml(ing.display_name)}</strong> (${escapeHtml(formatNumber(ing.input_quantity, lang, 1))} ${escapeHtml(ing.input_unit)})</span>
+          <span><strong>${escapeHtml(ing.display_name)}</strong> (${escapeHtml(formatNumber(ing.input_quantity, lang, 1))} ${escapeHtml(formatUnitLabel(ing.input_unit, 0, lang))})</span>
           <span class="tabular">${escapeHtml(formatNumber(round1(ing.grams), lang, 1))}g · ${Math.round(ing.macros?.kcal || 0)} kcal${sug ? ` · ${escapeHtml(sug)}` : ""}</span>
         </div>
       `;
@@ -351,7 +353,7 @@ export function renderRecipesSubview(
   const renderIngSubHtml = (ing) => {
     const parts = [];
     if (ing.macros_per_100g) {
-      parts.push(`${Math.round(ing.macros_per_100g.kcal || 0)} kcal/100g`);
+      parts.push(`${Math.round(ing.macros_per_100g.kcal || 0)} kcal (${t(lang, "per_100g")})`);
       const sug100 = formatSugarsInline(
         ing.macros_per_100g.sugars_g ?? ing.sugars_g_per_100g,
         lang
@@ -1166,8 +1168,21 @@ export function renderRecipesSubview(
       const ingField = target.getAttribute?.("data-rec-ing-field");
       if (ingField === "unit") {
         const idx = Number(target.getAttribute("data-idx"));
-        if (draft.ingredients[idx]) {
-          draft.ingredients[idx].unit = (target.value || "g").trim();
+        const ing = draft.ingredients[idx];
+        if (ing) {
+          const prevUnit = ing.unit || "g";
+          const nextUnit = (target.value || "g").trim();
+          const adaptedQty = adaptQuantityForUnitSwitch(
+            ing.quantity,
+            prevUnit,
+            nextUnit,
+            ing
+          );
+          ing.unit = nextUnit;
+          ing.quantity = adaptedQty;
+          const rowEl = target.closest(".recipe-ing-row");
+          const qtyEl = rowEl?.querySelector('[data-rec-ing-field="qty"]');
+          if (qtyEl) qtyEl.value = String(adaptedQty);
           refreshPreview();
         }
       } else if (ingField === "state") {

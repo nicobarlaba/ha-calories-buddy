@@ -177,7 +177,7 @@
       },
       "hub_options_llm": {
         "title": "Provider Settings ({provider})",
-        "description": "Configure '{provider}'. For local Ollama models generating multi-meal suggestions/plans, keep timeout at 180s or higher.",
+        "description": "Configure '{provider}'. For local models (Ollama / llama.cpp) generating multi-meal suggestions/plans, keep timeout at 180s or higher.",
         "data": {
           "ai_task_entity": "Home Assistant AI Task Entity",
           "llm_api_key": "API Key",
@@ -285,7 +285,7 @@
       },
       "llm_details": {
         "title": "Person LLM Settings ({provider})",
-        "description": "Configure '{provider}' for this person profile. For local Ollama models generating multi-meal suggestions/plans, keep timeout at 180s or higher.",
+        "description": "Configure '{provider}' for this person profile. For local models (Ollama / llama.cpp) generating multi-meal suggestions/plans, keep timeout at 180s or higher.",
         "data": {
           "ai_task_entity": "Home Assistant AI Task Entity",
           "llm_api_key": "API Key",
@@ -334,7 +334,7 @@
         "anthropic": "Anthropic (Claude)",
         "gemini": "Google Gemini",
         "ollama": "Ollama (Local)",
-        "openai_compatible": "OpenAI-Compatible (LM Studio / OpenRouter / vLLM)"
+        "openai_compatible": "OpenAI-Compatible (llama.cpp / LM Studio / vLLM / OpenRouter)"
       }
     },
     "sex": {

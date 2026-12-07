@@ -3,14 +3,14 @@ import { decodeBarcodeFromImageSource } from "./barcode-decoder.js";
 import { openAccessibleModal } from "./modal.js";
 import { t } from "../i18n/index.js";
 import {
-  CATEGORY_UNIT_DEFAULTS_G,
+  adaptQuantityForUnitSwitch,
   escapeHtml,
   estimateGramsForFoodUnit,
   formatDateShort,
   formatNumber,
   getDefaultUnitAndQty,
   getUnitOptionsForFood,
-  isMassOrVolumeUnit,
+  hasKnownUnitGrams,
   localizedFoodName,
   pickDefaultSlotForNow,
   renderUnitSelectOptions,
@@ -54,39 +54,6 @@ const DRAFT_FOOD_FIELD_IDS = new Set([
 
 function normalizeUnit(unit) {
   return String(unit || "g").trim().toLowerCase();
-}
-
-function hasKnownUnitGrams(unit, food) {
-  const u = normalizeUnit(unit);
-  if (!u) return false;
-  if (isMassOrVolumeUnit(u)) return true;
-  if (!food) return false;
-  if (
-    food.person_portions &&
-    typeof food.person_portions[u] === "number" &&
-    food.person_portions[u] > 0
-  ) {
-    return true;
-  }
-  if (
-    food.food_portions &&
-    typeof food.food_portions[u] === "number" &&
-    food.food_portions[u] > 0
-  ) {
-    return true;
-  }
-  const cat = String(food.category || "other").toLowerCase();
-  const catPortions = CATEGORY_UNIT_DEFAULTS_G[cat];
-  if (catPortions && typeof catPortions[u] === "number" && catPortions[u] > 0) {
-    return true;
-  }
-  if (
-    typeof CATEGORY_UNIT_DEFAULTS_G.other?.[u] === "number" &&
-    CATEGORY_UNIT_DEFAULTS_G.other[u] > 0
-  ) {
-    return true;
-  }
-  return false;
 }
 
 function parseNonNegativeInput(raw) {
@@ -1417,7 +1384,23 @@ export function openBarcodeScannerModal(
           formDraft.dirty = true;
           updatePickCtaInPlace();
         } else if (el.id === "bc-unit") {
-          formDraft.unit = normalizeUnit(el.value);
+          const prevUnit = formDraft.unit || "g";
+          const nextUnit = normalizeUnit(el.value);
+          const foodLike = {
+            category: formDraft.category,
+            food_portions: formDraft.food_portions,
+            person_portions: formDraft.person_portions,
+          };
+          const adaptedQty = adaptQuantityForUnitSwitch(
+            formDraft.quantity,
+            prevUnit,
+            nextUnit,
+            foodLike
+          );
+          formDraft.unit = nextUnit;
+          formDraft.quantity = adaptedQty;
+          const qtyEl = bodyEl.querySelector("#bc-qty");
+          if (qtyEl) qtyEl.value = String(adaptedQty);
           updatePreviewInPlace();
         }
       },

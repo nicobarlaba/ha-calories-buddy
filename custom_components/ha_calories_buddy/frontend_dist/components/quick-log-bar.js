@@ -223,55 +223,55 @@ export function renderQuickLogBar(container, state = {}, callbacks = {}) {
 
   container.innerHTML = `
     <div class="quick-bar">
-      <div class="quick-input-row">
-        <label class="sr-only" for="quick-text-input">${escapeHtml(t(language, "quick_input_placeholder"))}</label>
-        <input
-          type="text"
-          id="quick-text-input"
-          placeholder="${escapeHtml(t(language, "quick_input_placeholder"))}"
-          aria-label="${escapeHtml(t(language, "quick_input_placeholder"))}"
-          ${llmEnabled ? "data-mutation-btn" : ""}
-          ${!llmEnabled || busy ? "disabled" : ""}
-        />
-        <button
-          type="button"
-          id="quick-ai-btn"
-          ${llmEnabled ? "data-mutation-btn" : ""}
-          ${!llmEnabled || busy ? "disabled" : ""}
-        >
-          ${escapeHtml(t(language, "log_ai_btn"))}
-        </button>
-      </div>
-      <div
-        id="quick-text-error"
-        class="inline-error"
-        role="alert"
-        ${validationError ? "" : "hidden"}
-      >${validationError ? escapeHtml(validationError) : ""}</div>
       ${
         llmEnabled
-          ? `<div class="quick-actions" role="group" aria-label="${escapeHtml(t(language, "meal_slot_label"))}">
-              <span class="hint-text">${escapeHtml(t(language, "meal_slot_label"))}:</span>
+          ? `<div class="quick-input-row">
+              <label class="sr-only" for="quick-text-input">${escapeHtml(t(language, "quick_input_placeholder"))}</label>
+              <input
+                type="text"
+                id="quick-text-input"
+                placeholder="${escapeHtml(t(language, "quick_input_placeholder"))}"
+                aria-label="${escapeHtml(t(language, "quick_input_placeholder"))}"
+                data-mutation-btn
+                ${busy ? "disabled" : ""}
+              />
               <button
                 type="button"
-                class="chip-btn ai-slot-chip${!activeAiSlot ? " active" : ""}"
-                data-slot=""
-                aria-pressed="${!activeAiSlot ? "true" : "false"}"
-              >${escapeHtml(t(language, "auto_slot_option"))}</button>
-              ${slots
-                .map((s) => {
-                  const isActive = activeAiSlot === s.name;
-                  return `<button
-                    type="button"
-                    class="chip-btn ai-slot-chip${isActive ? " active" : ""}"
-                    data-slot="${escapeHtml(s.name)}"
-                    aria-pressed="${isActive ? "true" : "false"}"
-                  >${escapeHtml(s.name)}</button>`;
-                })
-                .join("")}
-            </div>`
+                id="quick-ai-btn"
+                data-mutation-btn
+                ${busy ? "disabled" : ""}
+              >
+                ${escapeHtml(t(language, "log_ai_btn"))}
+              </button>
+            </div>
+            <div
+              id="quick-text-error"
+              class="inline-error"
+              role="alert"
+              ${validationError ? "" : "hidden"}
+            >${validationError ? escapeHtml(validationError) : ""}</div>`
           : `<div class="hint-text">${escapeHtml(t(language, "llm_disabled_hint"))}</div>`
       }
+      <div class="quick-actions" role="group" aria-label="${escapeHtml(t(language, "meal_slot_label"))}">
+        <span class="hint-text">${escapeHtml(t(language, "meal_slot_label"))}:</span>
+        <button
+          type="button"
+          class="chip-btn ai-slot-chip${!activeAiSlot ? " active" : ""}"
+          data-slot=""
+          aria-pressed="${!activeAiSlot ? "true" : "false"}"
+        >${escapeHtml(t(language, "auto_slot_option"))}</button>
+        ${slots
+          .map((s) => {
+            const isActive = activeAiSlot === s.name;
+            return `<button
+              type="button"
+              class="chip-btn ai-slot-chip${isActive ? " active" : ""}"
+              data-slot="${escapeHtml(s.name)}"
+              aria-pressed="${isActive ? "true" : "false"}"
+            >${escapeHtml(s.name)}</button>`;
+          })
+          .join("")}
+      </div>
       <div class="quick-actions">
         <button type="button" class="secondary" id="open-manual-btn">${escapeHtml(t(language, "manual_log_btn"))}</button>
         <button type="button" class="secondary" id="open-barcode-btn">📷 ${escapeHtml(t(language, "barcode_btn"))}</button>
@@ -314,9 +314,12 @@ export function renderQuickLogBar(container, state = {}, callbacks = {}) {
       return;
     }
     setValidationError("");
-    if (input) input.value = "";
-    callbacks.onQuickTextChange?.("");
-    callbacks.onLogText?.(val, activeAiSlot);
+    Promise.resolve(callbacks.onLogText?.(val, activeAiSlot)).then((ok) => {
+      if (ok !== false && !destroyed && input && input.value.trim() === val) {
+        input.value = "";
+        callbacks.onQuickTextChange?.("");
+      }
+    });
   };
 
   const openManualModal = async () => {

@@ -63,7 +63,6 @@ function createInitialShoppingState() {
     includeHousehold: false,
     draft: null,
     todoEntity: null,
-    lastCommitResult: null,
     addDraft: { label: "", quantity: "1", unit: null },
     addError: "",
   };
@@ -515,7 +514,6 @@ export function createAuxiliaryController(host) {
           const api = host.getApi();
           const pid = host.getPersonId();
           if (!api || !pid) return;
-          state.shopping.lastCommitResult = null;
           const resp = await api.generateShoppingDraft(pid, opts);
           if (host.getPersonId() !== pid) return;
           state.shopping.draft = resp?.draft || null;

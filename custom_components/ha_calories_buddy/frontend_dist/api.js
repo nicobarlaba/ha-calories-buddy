@@ -162,7 +162,9 @@ export class CaloriesBuddyApi {
       query,
       include_external: includeExternal,
     };
+    if (opts.brand) payload.brand = opts.brand;
     if (opts.category) payload.category = opts.category;
+    if (opts.sort) payload.sort = opts.sort;
     if (opts.limit !== undefined) payload.limit = opts.limit;
     if (opts.offset !== undefined) payload.offset = opts.offset;
     return this.callDedup("search_foods", payload);

@@ -971,7 +971,7 @@ function renderLoggedItemRow(item, primaryLogId, foodMeta, state, lang, busy) {
           ${warnBadge}
         </div>
         <div class="meal-item-meta tabular">
-          ${escapeHtml(formatNumber(item.input_quantity, lang, 1))} ${escapeHtml(item.input_unit)} (${escapeHtml(localizePrepState(item.input_state, lang))})${escapeHtml(approxGramsNote)}
+          ${escapeHtml(formatNumber(item.input_quantity, lang, 1))} ${escapeHtml(formatUnitLabel(item.input_unit, 0, lang))} (${escapeHtml(localizePrepState(item.input_state, lang))})${escapeHtml(approxGramsNote)}
           · ${escapeHtml(formatNumber(Math.round(item.macros?.kcal || 0), lang, 0))} kcal · ${escapeHtml(macroShort)}
         </div>
         ${quickRememberChip}

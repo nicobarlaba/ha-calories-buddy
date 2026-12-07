@@ -238,38 +238,42 @@ export function renderWorkoutsSubview(
 
     ${
       workoutState?.showForm
-        ? `
+        ? (() => {
+            const fd = workoutState?.formDraft || {};
+            const selWd = Number(fd.weekday ?? 0);
+            const selType = fd.activity_type || "strength";
+            return `
       <div class="meal-card" id="wrk-add-form" style="margin-bottom: 12px;">
         <div class="form-grid">
           <div class="form-field">
             <label for="wrk-weekday">${escapeHtml(t(lang, "workouts_weekday_label"))}</label>
             <select id="wrk-weekday">
               ${[0, 1, 2, 3, 4, 5, 6]
-                .map((wd) => `<option value="${wd}">${escapeHtml(localizeWeekday(wd, lang))}</option>`)
+                .map((wd) => `<option value="${wd}" ${wd === selWd ? "selected" : ""}>${escapeHtml(localizeWeekday(wd, lang))}</option>`)
                 .join("")}
             </select>
           </div>
           <div class="form-field">
             <label for="wrk-type">${escapeHtml(t(lang, "workouts_type_label"))}</label>
             <select id="wrk-type">
-              ${ACTIVITY_TYPES.map((tp) => `<option value="${tp}">${ACTIVITY_ICONS[tp]} ${escapeHtml(localizeActivityType(tp, lang))}</option>`).join("")}
+              ${ACTIVITY_TYPES.map((tp) => `<option value="${tp}" ${tp === selType ? "selected" : ""}>${ACTIVITY_ICONS[tp]} ${escapeHtml(localizeActivityType(tp, lang))}</option>`).join("")}
             </select>
           </div>
           <div class="form-field full">
             <label for="wrk-title">${escapeHtml(t(lang, "workouts_title_label"))}</label>
-            <input type="text" id="wrk-title" placeholder="${escapeHtml(t(lang, "workouts_title_placeholder"))}" />
+            <input type="text" id="wrk-title" value="${escapeHtml(fd.title || "")}" placeholder="${escapeHtml(t(lang, "workouts_title_placeholder"))}" />
           </div>
           <div class="form-field">
             <label for="wrk-duration">${escapeHtml(t(lang, "workouts_duration_label"))}</label>
-            <input type="number" id="wrk-duration" min="5" max="480" value="60" />
+            <input type="number" id="wrk-duration" min="5" max="480" value="${escapeHtml(String(fd.duration_min ?? 60))}" />
           </div>
           <div class="form-field">
             <label for="wrk-time">${escapeHtml(t(lang, "workouts_time_label"))}</label>
-            <input type="time" id="wrk-time" value="18:00" />
+            <input type="time" id="wrk-time" value="${escapeHtml(fd.time_of_day || "18:00")}" />
           </div>
           <div class="form-field full">
             <label for="wrk-kcal">${escapeHtml(t(lang, "workouts_kcal_label"))}</label>
-            <input type="number" id="wrk-kcal" min="0" max="10000" step="10" placeholder="350" />
+            <input type="number" id="wrk-kcal" min="0" max="10000" step="10" value="${escapeHtml(String(fd.estimated_kcal ?? ""))}" placeholder="350" />
           </div>
         </div>
         <div id="wrk-form-error" class="inline-error" role="alert" ${formError ? "" : "hidden"}>${escapeHtml(formError)}</div>
@@ -278,7 +282,8 @@ export function renderWorkoutsSubview(
           <button type="button" class="secondary" id="wrk-cancel-btn">${escapeHtml(t(lang, "cancel_btn"))}</button>
         </div>
       </div>
-    `
+    `;
+          })()
         : ""
     }
 
@@ -518,4 +523,24 @@ export function renderWorkoutsSubview(
     },
     { signal }
   );
+
+  const syncWorkoutDraft = (ev) => {
+    const el = ev.target;
+    if (!el || !el.id) return;
+    if (el.id === "wrk-weekday") {
+      callbacks.onUpdateWorkoutDraft?.({ weekday: Number(el.value || 0) });
+    } else if (el.id === "wrk-type") {
+      callbacks.onUpdateWorkoutDraft?.({ activity_type: el.value || "strength" });
+    } else if (el.id === "wrk-title") {
+      callbacks.onUpdateWorkoutDraft?.({ title: el.value });
+    } else if (el.id === "wrk-duration") {
+      callbacks.onUpdateWorkoutDraft?.({ duration_min: el.value });
+    } else if (el.id === "wrk-time") {
+      callbacks.onUpdateWorkoutDraft?.({ time_of_day: el.value });
+    } else if (el.id === "wrk-kcal") {
+      callbacks.onUpdateWorkoutDraft?.({ estimated_kcal: el.value });
+    }
+  };
+  container.addEventListener("input", syncWorkoutDraft, { signal });
+  container.addEventListener("change", syncWorkoutDraft, { signal });
 }

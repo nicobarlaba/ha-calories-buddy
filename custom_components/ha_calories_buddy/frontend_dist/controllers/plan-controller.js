@@ -150,6 +150,8 @@ export function createPlanController(host) {
     selectedDate: null,
     showGenerateForm: false,
     showSuggestForm: false,
+    generateDraft: { days: 7, meal_prep_mode: false, notes: "" },
+    suggestDraft: { meal_slot: "", max_cook_minutes: 25, budget_mode: "auto", hint: "" },
     suggestions: [],
     suggestMeta: null,
     suggestBudgetMode: "auto",
@@ -169,6 +171,14 @@ export function createPlanController(host) {
     workouts: {
       data: null,
       showForm: false,
+      formDraft: {
+        weekday: 0,
+        activity_type: "strength",
+        title: "",
+        duration_min: 60,
+        time_of_day: "18:00",
+        estimated_kcal: "",
+      },
       loaded: false,
       dirty: true,
       loadedAt: 0,
@@ -277,6 +287,8 @@ export function createPlanController(host) {
     state.selectedDate = null;
     state.showGenerateForm = false;
     state.showSuggestForm = false;
+    state.generateDraft = { days: 7, meal_prep_mode: false, notes: "" };
+    state.suggestDraft = { meal_slot: "", max_cook_minutes: 25, budget_mode: "auto", hint: "" };
     state.suggestions = [];
     state.suggestMeta = null;
     state.swappingItemId = null;
@@ -292,6 +304,14 @@ export function createPlanController(host) {
     state.errors.suggest = null;
     state.workouts.data = null;
     state.workouts.showForm = false;
+    state.workouts.formDraft = {
+      weekday: 0,
+      activity_type: "strength",
+      title: "",
+      duration_min: 60,
+      time_of_day: "18:00",
+      estimated_kcal: "",
+    };
     state.workouts.loaded = false;
     state.workouts.dirty = true;
     state.workouts.loadedAt = 0;
@@ -468,6 +488,7 @@ export function createPlanController(host) {
         host.getDashboard()?.date
       );
       state.showGenerateForm = false;
+      state.generateDraft = { days: 7, meal_prep_mode: false, notes: "" };
       state.swappingItemId = null;
       state.errors.generate = null;
       host.markDirty(["diary", "shopping"]);
@@ -492,12 +513,25 @@ export function createPlanController(host) {
     load({ force: false });
   }
 
+  function onUpdateGenerateDraft(patch = {}) {
+    state.generateDraft = { ...state.generateDraft, ...(patch || {}) };
+  }
+
+  function onUpdateSuggestDraft(patch = {}) {
+    state.suggestDraft = { ...state.suggestDraft, ...(patch || {}) };
+  }
+
+  function onUpdateWorkoutDraft(patch = {}) {
+    state.workouts.formDraft = { ...state.workouts.formDraft, ...(patch || {}) };
+  }
+
   function onToggleGenerate() {
     state.showGenerateForm = !state.showGenerateForm;
     state.errors.generate = null;
     if (state.showGenerateForm) {
       state.showSuggestForm = false;
     } else {
+      state.generateDraft = { days: 7, meal_prep_mode: false, notes: "" };
       host.flushPendingLiveRefresh?.();
     }
     host.requestViewRender();
@@ -509,6 +543,12 @@ export function createPlanController(host) {
     if (state.showSuggestForm) {
       state.showGenerateForm = false;
     } else {
+      state.suggestDraft = {
+        meal_slot: "",
+        max_cook_minutes: 25,
+        budget_mode: state.suggestBudgetMode || "auto",
+        hint: "",
+      };
       host.flushPendingLiveRefresh?.();
     }
     host.requestViewRender();
@@ -516,6 +556,11 @@ export function createPlanController(host) {
 
   function onGeneratePlan(opts = {}) {
     const lang = host.getLanguage();
+    state.generateDraft = {
+      days: opts.num_days ?? state.generateDraft.days,
+      meal_prep_mode: Boolean(opts.meal_prep_mode),
+      notes: String(opts.notes ?? ""),
+    };
     const numDays = Number(opts.num_days);
     if (!Number.isFinite(numDays) || numDays < 1 || numDays > 7) {
       state.errors.generate = t(lang, "validation_positive_number");
@@ -537,6 +582,12 @@ export function createPlanController(host) {
 
   function onSuggestMeal(opts = {}) {
     const lang = host.getLanguage();
+    state.suggestDraft = {
+      meal_slot: String(opts.meal_slot ?? state.suggestDraft.meal_slot ?? ""),
+      max_cook_minutes: opts.max_cook_minutes ?? state.suggestDraft.max_cook_minutes,
+      budget_mode: opts.budget_mode || "auto",
+      hint: String(opts.hint ?? ""),
+    };
     const maxMin = Number(opts.max_cook_minutes);
     if (!Number.isFinite(maxMin) || maxMin < 1 || maxMin > 480) {
       state.errors.suggest = t(lang, "validation_positive_number");
@@ -560,6 +611,12 @@ export function createPlanController(host) {
         meal_slot: resp?.meal_slot || opts.meal_slot || "",
       };
       state.showSuggestForm = false;
+      state.suggestDraft = {
+        meal_slot: "",
+        max_cook_minutes: 25,
+        budget_mode: state.suggestBudgetMode,
+        hint: "",
+      };
       host.requestViewRender();
     });
   }
@@ -739,6 +796,14 @@ export function createPlanController(host) {
     state.workouts.showForm = !state.workouts.showForm;
     state.workouts.error = null;
     if (!state.workouts.showForm) {
+      state.workouts.formDraft = {
+        weekday: 0,
+        activity_type: "strength",
+        title: "",
+        duration_min: 60,
+        time_of_day: "18:00",
+        estimated_kcal: "",
+      };
       host.flushPendingLiveRefresh?.();
     }
     host.requestViewRender();
@@ -762,6 +827,19 @@ export function createPlanController(host) {
 
   function onSaveWorkout(payload = {}) {
     const lang = host.getLanguage();
+    if (!payload.schedule_id) {
+      state.workouts.formDraft = {
+        weekday: payload.weekday ?? 0,
+        activity_type: payload.activity_type || "strength",
+        title: String(payload.title ?? ""),
+        duration_min: payload.duration_min ?? 60,
+        time_of_day: payload.time_of_day || "18:00",
+        estimated_kcal:
+          payload.estimated_kcal !== null && payload.estimated_kcal !== undefined
+            ? String(payload.estimated_kcal)
+            : "",
+      };
+    }
     const title = String(payload.title || "").trim();
     if (!title) {
       state.workouts.error = t(lang, "validation_required");
@@ -795,6 +873,14 @@ export function createPlanController(host) {
       });
       if (host.getPersonId() !== pid) return;
       state.workouts.showForm = false;
+      state.workouts.formDraft = {
+        weekday: 0,
+        activity_type: "strength",
+        title: "",
+        duration_min: 60,
+        time_of_day: "18:00",
+        estimated_kcal: "",
+      };
       host.markDirty(["diary", "plan"]);
       state.planDirty = true;
       await Promise.all([
@@ -828,6 +914,9 @@ export function createPlanController(host) {
     onSwitchPlanSubTab,
     onToggleGenerate,
     onToggleSuggest,
+    onUpdateGenerateDraft,
+    onUpdateSuggestDraft,
+    onUpdateWorkoutDraft,
     onGeneratePlan,
     onSuggestMeal,
     onDismissSuggestions,

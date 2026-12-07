@@ -13,7 +13,7 @@
       },
       "hub_llm": {
         "title": "Parametri Provider ({provider})",
-        "description": "Inserisci solo i parametri richiesti per '{provider}'. Per modelli locali Ollama che generano piani o suggerimenti pasto, mantieni il timeout a 180s o più.",
+        "description": "Inserisci solo i parametri richiesti per '{provider}'. Per modelli locali (Ollama / llama.cpp) che generano piani o suggerimenti pasto, mantieni il timeout a 180s o più.",
         "data": {
           "ai_task_entity": "Entità AI Task di Home Assistant",
           "llm_api_key": "API Key",
@@ -122,7 +122,7 @@
       },
       "person_llm_details": {
         "title": "Parametri LLM Persona ({provider})",
-        "description": "Inserisci solo i parametri richiesti per '{provider}' per questo profilo persona. Per modelli locali Ollama che generano piani o suggerimenti pasto, mantieni il timeout a 180s o più.",
+        "description": "Inserisci solo i parametri richiesti per '{provider}' per questo profilo persona. Per modelli locali (Ollama / llama.cpp) che generano piani o suggerimenti pasto, mantieni il timeout a 180s o più.",
         "data": {
           "ai_task_entity": "Entità AI Task di Home Assistant",
           "llm_api_key": "API Key",
@@ -177,7 +177,7 @@
       },
       "hub_options_llm": {
         "title": "Parametri Provider ({provider})",
-        "description": "Configura '{provider}'. Con Ollama locale su proposte pasto/piani complessi è consigliato un timeout >= 180s.",
+        "description": "Configura '{provider}'. Con modelli locali (Ollama / llama.cpp) su proposte pasto/piani complessi è consigliato un timeout >= 180s.",
         "data": {
           "ai_task_entity": "Entità AI Task di Home Assistant",
           "llm_api_key": "API Key",
@@ -285,7 +285,7 @@
       },
       "llm_details": {
         "title": "Parametri LLM Persona ({provider})",
-        "description": "Configura '{provider}' per questo profilo persona. Con Ollama locale su proposte pasto/piani complessi è consigliato un timeout >= 180s.",
+        "description": "Configura '{provider}' per questo profilo persona. Con modelli locali (Ollama / llama.cpp) su proposte pasto/piani complessi è consigliato un timeout >= 180s.",
         "data": {
           "ai_task_entity": "Entità AI Task di Home Assistant",
           "llm_api_key": "API Key",
@@ -334,7 +334,7 @@
         "anthropic": "Anthropic (Claude)",
         "gemini": "Google Gemini",
         "ollama": "Ollama (Locale)",
-        "openai_compatible": "OpenAI-Compatible (LM Studio / OpenRouter / vLLM)"
+        "openai_compatible": "OpenAI-Compatible (llama.cpp / LM Studio / vLLM / OpenRouter)"
       }
     },
     "sex": {

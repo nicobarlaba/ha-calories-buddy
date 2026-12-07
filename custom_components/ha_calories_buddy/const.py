@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "ha_calories_buddy"
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 
 STORAGE_DB_FILENAME = "ha_calories_buddy.db"
 

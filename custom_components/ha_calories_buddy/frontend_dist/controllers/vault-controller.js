@@ -1,14 +1,14 @@
 /** Food Vault & Homemade Recipes tab controller adhering to the Stage 4B/4C shell host contract */
 import { t } from "../i18n/index.js";
 import {
-  CATEGORY_UNIT_DEFAULTS_G,
+  adaptQuantityForUnitSwitch,
   escapeHtml,
   estimateGramsForFoodUnit,
   formatNumber,
   formatSugarsInline,
   getDefaultUnitAndQty,
   getUnitOptionsForFood,
-  isMassOrVolumeUnit,
+  hasKnownUnitGrams,
   isRecipeItem,
   localizedFoodName,
   pickDefaultSlotForNow,
@@ -96,6 +96,8 @@ function createInitialVaultBucket() {
     showAddForm: false,
     overrideFood: null,
     loading: false,
+    loadingOnline: false,
+    externalSkippedReason: null,
     loaded: false,
     dirty: true,
     loadedAt: 0,
@@ -129,39 +131,6 @@ function createInitialRecipesBucket() {
 function isBucketStale(bucket, force) {
   if (force || bucket.dirty || !bucket.loaded) return true;
   return Date.now() - Number(bucket.loadedAt || 0) > CACHE_TTL_MS;
-}
-
-function hasKnownUnitGrams(unit, food) {
-  const u = String(unit || "").trim().toLowerCase();
-  if (!u) return false;
-  if (isMassOrVolumeUnit(u)) return true;
-  if (!food) return false;
-  if (
-    food.person_portions &&
-    typeof food.person_portions[u] === "number" &&
-    food.person_portions[u] > 0
-  ) {
-    return true;
-  }
-  if (
-    food.food_portions &&
-    typeof food.food_portions[u] === "number" &&
-    food.food_portions[u] > 0
-  ) {
-    return true;
-  }
-  const cat = String(food.category || "other").toLowerCase();
-  const catPortions = CATEGORY_UNIT_DEFAULTS_G[cat];
-  if (catPortions && typeof catPortions[u] === "number" && catPortions[u] > 0) {
-    return true;
-  }
-  if (
-    typeof CATEGORY_UNIT_DEFAULTS_G.other?.[u] === "number" &&
-    CATEGORY_UNIT_DEFAULTS_G.other[u] > 0
-  ) {
-    return true;
-  }
-  return false;
 }
 
 function computeFoodQuickLogPreview(food, qty, unit, foodState) {
@@ -331,7 +300,7 @@ export function createVaultController(host) {
     query = state.vault.query,
     category = state.vault.category,
     offset = state.vault.offset,
-    { includeExternal = false } = {}
+    { includeExternal = false, autoExternal = false } = {}
   ) {
     const pid = host.getPersonId();
     if (!pid) return;
@@ -339,18 +308,27 @@ export function createVaultController(host) {
     const cleanQuery = String(query ?? "");
     const cleanCategory = category || "all";
     const safeOffset = Math.max(0, Number(offset || 0));
+    const canAutoExternal =
+      Boolean(autoExternal) &&
+      cleanQuery.trim().length > 0 &&
+      safeOffset === 0 &&
+      cleanCategory === "all";
+    const runDirectExt = Boolean(includeExternal) && !canAutoExternal;
 
     state.vault.query = cleanQuery;
     state.vault.category = cleanCategory;
     state.vault.offset = safeOffset;
     state.vault.loading = true;
+    state.vault.loadingOnline = false;
+    state.vault.externalSkippedReason =
+      cleanQuery.trim() && cleanCategory !== "all" ? "category_filtered" : null;
     host.requestViewRender();
 
     try {
       const resp = await host.getApi().searchFoods(
         pid,
         cleanQuery,
-        Boolean(includeExternal),
+        runDirectExt,
         {
           category: cleanCategory === "all" ? null : cleanCategory,
           limit: state.vault.limit,
@@ -371,11 +349,49 @@ export function createVaultController(host) {
       state.vault.dirty = false;
       state.vault.loadedAt = Date.now();
       state.vault.loading = false;
+      if (runDirectExt && resp?.external_searched === false) {
+        state.vault.externalSkippedReason = resp?.external_skipped_reason || null;
+      }
+
+      if (canAutoExternal) {
+        state.vault.loadingOnline = true;
+        host.requestViewRender();
+        try {
+          const extResp = await host.getApi().searchFoods(pid, cleanQuery, true, {
+            category: null,
+            limit: state.vault.limit,
+            offset: 0,
+          });
+          if (host.getPersonId() !== pid || !host.isCurrentReq("vault_foods", seq)) {
+            return;
+          }
+          const extRows = Array.isArray(extResp?.foods) ? extResp.foods : rows;
+          state.vault.foods = extRows;
+          state.vault.offset = Number(extResp?.offset ?? 0);
+          state.vault.totalCount = Number(extResp?.total_count ?? extRows.length);
+          state.vault.hasMore = Boolean(
+            extResp?.has_more ??
+              state.vault.offset + extRows.length < state.vault.totalCount
+          );
+          state.vault.externalSkippedReason =
+            extResp?.external_searched === false
+              ? extResp?.external_skipped_reason || null
+              : null;
+          state.vault.loadingOnline = false;
+        } catch (_extErr) {
+          if (host.getPersonId() !== pid || !host.isCurrentReq("vault_foods", seq)) {
+            return;
+          }
+          state.vault.loadingOnline = false;
+          state.vault.externalSkippedReason = "no_providers";
+        }
+      }
     } catch (err) {
       if (host.getPersonId() !== pid || !host.isCurrentReq("vault_foods", seq)) {
         return;
       }
       state.vault.loading = false;
+      state.vault.loadingOnline = false;
       host.setError(err?.message || t(host.getLanguage(), "err_search_failed"));
     }
     host.requestViewRender();
@@ -689,7 +705,25 @@ export function createVaultController(host) {
       },
       { signal }
     );
-    unitSelect?.addEventListener("change", updatePreview, { signal });
+    let prevUnit = def.unit || "g";
+    unitSelect?.addEventListener(
+      "change",
+      () => {
+        const nextUnit = String(unitSelect.value || "g").trim().toLowerCase();
+        if (qtyInput) {
+          const adapted = adaptQuantityForUnitSwitch(
+            qtyInput.value,
+            prevUnit,
+            nextUnit,
+            food
+          );
+          qtyInput.value = String(adapted);
+        }
+        prevUnit = nextUnit;
+        updatePreview();
+      },
+      { signal }
+    );
     stateSelect?.addEventListener("change", updatePreview, { signal });
     qtyInput?.addEventListener(
       "keydown",
@@ -879,6 +913,7 @@ export function createVaultController(host) {
       onSearchVault: (q, cat = "all", off = 0, searchOpts = {}) =>
         loadVault(q, cat, off, {
           includeExternal: Boolean(searchOpts?.includeExternal),
+          autoExternal: Boolean(searchOpts?.autoExternal),
         }),
       onOpenBarcode: () => {
         host.openBarcodeScanner({
@@ -940,6 +975,15 @@ export function createVaultController(host) {
       },
     };
 
+    const searchElBefore = viewHost.querySelector("#vault-search-input");
+    const rootNode = viewHost.getRootNode?.() || document;
+    const preserveSearchFocus =
+      Boolean(searchElBefore) &&
+      rootNode?.activeElement === searchElBefore &&
+      state.subTab === "foods";
+    const selStart = preserveSearchFocus ? searchElBefore.selectionStart : null;
+    const selEnd = preserveSearchFocus ? searchElBefore.selectionEnd : null;
+
     const recipesHost = renderVaultView(
       viewHost,
       state.vault,
@@ -947,6 +991,20 @@ export function createVaultController(host) {
       vaultCallbacks,
       { signal }
     );
+
+    if (preserveSearchFocus) {
+      const nextSearchEl = viewHost.querySelector("#vault-search-input");
+      if (nextSearchEl) {
+        nextSearchEl.focus({ preventScroll: true });
+        if (typeof selStart === "number" && typeof selEnd === "number") {
+          try {
+            nextSearchEl.setSelectionRange(selStart, selEnd);
+          } catch {
+            // Ignore selection errors on search inputs that disallow setSelectionRange.
+          }
+        }
+      }
+    }
 
     if (_pendingFocusSubTab) {
       const targetTabId =

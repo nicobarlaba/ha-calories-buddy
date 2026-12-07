@@ -27,7 +27,9 @@ from custom_components.ha_calories_buddy.core.llm.gemini_client import (
     sanitize_gemini_schema,
 )
 from custom_components.ha_calories_buddy.core.llm.openai_compat import (
+    _COMPAT_PROFILE_CACHE,
     _FORMAT_INDEX_CACHE,
+    DEFAULT_COMPAT_MAX_TOKENS,
     OpenAICompatClient,
 )
 from custom_components.ha_calories_buddy.core.llm.prompts.food_estimate import (
@@ -68,10 +70,12 @@ from tests.core.http_mock import FakeClientSession
 
 @pytest.fixture(autouse=True)
 def _clear_openai_format_cache() -> Iterator[None]:
-    """Ensure OpenAI-compatible response_format cache is isolated per test."""
+    """Ensure OpenAI-compatible response_format & capability caches are isolated per test."""
     _FORMAT_INDEX_CACHE.clear()
+    _COMPAT_PROFILE_CACHE.clear()
     yield
     _FORMAT_INDEX_CACHE.clear()
+    _COMPAT_PROFILE_CACHE.clear()
 
 
 def _sample_meal_payload() -> dict[str, Any]:
@@ -1055,3 +1059,320 @@ async def test_meal_parser_estimated_grams_and_sugars_propagation(
         assert vault_food.macros_per_100g.sugars_g == pytest.approx(22.0)
     finally:
         await db.close()
+
+
+def test_strip_markdown_json_fences_handles_think_blocks() -> None:
+    """Verify <think> blocks (closed, stray closing, unclosed, nested decoys) strip cleanly."""
+    payload = '{"meal_slot":"Lunch","items":[]}'
+
+    # 1. Closed think block containing decoy JSON & markdown fence
+    raw_decoy = (
+        "<think>\nLet's examine {\"fake\": true}\n```json\n{\"bad\": 1}\n```\n</think>\n"
+        f"```json\n{payload}\n```"
+    )
+    assert llm_base.strip_markdown_json_fences(raw_decoy) == payload
+
+    # 2. Empty think block + mixed-case multiple blocks
+    raw_multi = f"<THINK></THINK><think>notes</think>\n{payload}"
+    assert llm_base.strip_markdown_json_fences(raw_multi) == payload
+
+    # 3. Prompt-prefilled stray closing </think> (llama.cpp Jinja template case)
+    raw_prefill = f"reasoning about pasta and olive oil\n</think>\n{payload}"
+    assert llm_base.strip_markdown_json_fences(raw_prefill) == payload
+
+    # 4. Valid JSON starting at char 0 containing literal "</think>" string must NOT be truncated
+    literal_json = '{"meal_slot":"Lunch","note":"a </think> b"}'
+    assert llm_base.strip_markdown_json_fences(literal_json) == literal_json
+
+    # 5. Unclosed leading <think> truncation returns ""
+    assert llm_base.strip_markdown_json_fences("<think>infinite loop {\"x\": 1}") == ""
+
+
+async def test_openai_compat_local_defaults_and_sse_streaming() -> None:
+    """Verify local openai_compatible defaults, SSE reassembly across UTF-8 splits, and cloud isolation."""
+    llama_url = "http://llama.lab.nicotina/v1/chat/completions"
+    http = FakeClientSession()
+    chunks = [
+        ": ping\n\n",
+        'data: {"choices":[{"delta":{"reasoning_content":"ignored thought"}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":null}}]}\n\n',
+        b'data: {"choices":[{"delta":{"content":"{\\"meal_slot\\":\\"Colazione\\",\\"items\\":[{\\"name\\":\\"caff',
+        b'\xc3\xa8 pi\xc3\xb9 latte\\",\\"quantity\\":200,\\"unit\\":\\"ml\\",\\"preparation_state\\":\\"ready_to_eat\\"}]}"}}]}\n\n',
+        'data: {"choices":[],"usage":{"total_tokens":42}}\n\n',
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+        "data: [DONE]\n\n",
+    ]
+    http.add_post(llama_url, stream_chunks=chunks)
+    client = OpenAICompatClient(
+        LLMConfig(
+            provider="openai_compatible",
+            base_url="http://llama.lab.nicotina/v1",
+            model="qwen4-35b-a3b",
+        ),
+        http.as_aiohttp_session(),
+    )
+    res = await client.generate_structured("sys", "usr", ParsedMealResponseSchema)
+    assert res.meal_slot == "Colazione"
+    assert res.items[0].name == "caffè più latte"
+
+    req = http.requests[0][2]
+    assert req["json"]["max_tokens"] == DEFAULT_COMPAT_MAX_TOKENS
+    assert req["json"]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert req["json"]["reasoning_effort"] == "none"
+    assert req["json"]["stream"] is True
+    assert "text/event-stream" in req["headers"]["Accept"]
+
+    # Official OpenAI cloud must NOT send local thinking/stream/max_tokens overrides by default
+    http_cloud = FakeClientSession()
+    http_cloud.add_post(
+        "https://api.openai.com/v1/chat/completions",
+        payload={"choices": [{"message": {"content": json.dumps(_sample_meal_payload())}}]},
+    )
+    cloud_client = OpenAICompatClient(
+        LLMConfig(provider="openai", api_key="sk-test", model="gpt-4o-mini"),
+        http_cloud.as_aiohttp_session(),
+    )
+    await cloud_client.generate_structured("sys", "usr", ParsedMealResponseSchema)
+    cloud_json = http_cloud.requests[0][2]["json"]
+    assert "max_tokens" not in cloud_json
+    assert "chat_template_kwargs" not in cloud_json
+    assert "reasoning_effort" not in cloud_json
+    assert "stream" not in cloud_json
+
+
+async def test_openai_compat_non_sse_json_fallback_when_stream_ignored() -> None:
+    """Verify server returning application/json despite stream=True parses cleanly."""
+    url = "http://local-proxy:8080/v1/chat/completions"
+    http = FakeClientSession()
+    http.add_post(
+        url,
+        headers={"Content-Type": "application/json"},
+        payload={
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {
+                        "content": None,
+                        "reasoning_content": "thinking only",
+                    },
+                }
+            ]
+        },
+    )
+    http.add_post(
+        url,
+        headers={"Content-Type": "application/json"},
+        payload={
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": json.dumps(_sample_meal_payload())},
+                }
+            ]
+        },
+    )
+    client = OpenAICompatClient(
+        LLMConfig(
+            provider="openai_compatible",
+            base_url="http://local-proxy:8080/v1",
+            model="qwen-proxy",
+            max_retries=1,
+        ),
+        http.as_aiohttp_session(),
+    )
+    res = await client.generate_structured("sys", "usr", ParsedMealResponseSchema)
+    assert res.meal_slot == "Lunch"
+    assert len(http.requests) == 2
+
+
+async def test_openai_compat_cached_param_fallback_matrix() -> None:
+    """Verify field-guided 400/422 downgrades and cross-instance capability caching."""
+    valid_str = json.dumps(_sample_meal_payload())
+
+    # 1. Reject chat_template_kwargs -> keeps reasoning_effort + json_schema and caches
+    url_groq = "http://groq-proxy/v1/chat/completions"
+    http1 = FakeClientSession()
+    http1.add_post(url_groq, status=400, body_text="unknown field chat_template_kwargs")
+    http1.add_post(
+        url_groq, payload={"choices": [{"message": {"content": valid_str}}]}
+    )
+    c1 = OpenAICompatClient(
+        LLMConfig(provider="openai_compatible", base_url="http://groq-proxy/v1", model="qwen3"),
+        http1.as_aiohttp_session(),
+    )
+    await c1.generate_structured("sys", "usr", ParsedMealResponseSchema)
+    assert "chat_template_kwargs" not in http1.requests[1][2]["json"]
+    assert http1.requests[1][2]["json"]["reasoning_effort"] == "none"
+    assert http1.requests[1][2]["json"]["response_format"]["type"] == "json_schema"
+
+    http1_next = FakeClientSession()
+    http1_next.add_post(
+        url_groq, payload={"choices": [{"message": {"content": valid_str}}]}
+    )
+    c1_next = OpenAICompatClient(
+        LLMConfig(provider="openai_compatible", base_url="http://groq-proxy/v1", model="qwen3"),
+        http1_next.as_aiohttp_session(),
+    )
+    await c1_next.generate_structured("sys", "usr", ParsedMealResponseSchema)
+    assert "chat_template_kwargs" not in http1_next.requests[0][2]["json"]
+    assert http1_next.requests[0][2]["json"]["reasoning_effort"] == "none"
+
+    # 2. Reject reasoning_effort -> keeps chat_template_kwargs + json_schema
+    url_vllm = "http://old-vllm/v1/chat/completions"
+    http2 = FakeClientSession()
+    http2.add_post(url_vllm, status=422, body_text="invalid reasoning_effort")
+    http2.add_post(
+        url_vllm, payload={"choices": [{"message": {"content": valid_str}}]}
+    )
+    c2 = OpenAICompatClient(
+        LLMConfig(provider="openai_compatible", base_url="http://old-vllm/v1", model="qwen"),
+        http2.as_aiohttp_session(),
+    )
+    await c2.generate_structured("sys", "usr", ParsedMealResponseSchema)
+    assert http2.requests[1][2]["json"]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "reasoning_effort" not in http2.requests[1][2]["json"]
+    assert http2.requests[1][2]["json"]["response_format"]["type"] == "json_schema"
+
+    # 3. Proxy rejecting max_tokens -> switches to max_completion_tokens, then none
+    url_oai_proxy = "http://litellm/v1/chat/completions"
+    http3 = FakeClientSession()
+    http3.add_post(
+        url_oai_proxy,
+        status=400,
+        body_text="Use 'max_completion_tokens' instead of 'max_tokens'",
+    )
+    http3.add_post(
+        url_oai_proxy,
+        status=400,
+        body_text="max_completion_tokens exceeds context",
+    )
+    http3.add_post(
+        url_oai_proxy, payload={"choices": [{"message": {"content": valid_str}}]}
+    )
+    c3 = OpenAICompatClient(
+        LLMConfig(provider="openai_compatible", base_url="http://litellm/v1", model="o3-proxy"),
+        http3.as_aiohttp_session(),
+    )
+    await c3.generate_structured("sys", "usr", ParsedMealResponseSchema)
+    assert "max_completion_tokens" in http3.requests[1][2]["json"]
+    assert "max_tokens" not in http3.requests[1][2]["json"]
+    assert "max_completion_tokens" not in http3.requests[2][2]["json"]
+    assert "max_tokens" not in http3.requests[2][2]["json"]
+
+    # 4. Proxy mentioning "upstream error" must NOT falsely disable stream; "streaming not supported" DOES
+    url_stream = "http://nostream/v1/chat/completions"
+    http4 = FakeClientSession()
+    http4.add_post(url_stream, status=400, body_text="streaming is not supported")
+    http4.add_post(
+        url_stream, payload={"choices": [{"message": {"content": valid_str}}]}
+    )
+    c4 = OpenAICompatClient(
+        LLMConfig(provider="openai_compatible", base_url="http://nostream/v1", model="m1"),
+        http4.as_aiohttp_session(),
+    )
+    await c4.generate_structured("sys", "usr", ParsedMealResponseSchema)
+    assert "stream" not in http4.requests[1][2]["json"]
+
+    url_upstream = "http://upstream-err/v1/chat/completions"
+    http5 = FakeClientSession()
+    http5.add_post(url_upstream, status=400, body_text="upstream error")
+    http5.add_post(
+        url_upstream, payload={"choices": [{"message": {"content": valid_str}}]}
+    )
+    c5 = OpenAICompatClient(
+        LLMConfig(provider="openai_compatible", base_url="http://upstream-err/v1", model="m2"),
+        http5.as_aiohttp_session(),
+    )
+    await c5.generate_structured("sys", "usr", ParsedMealResponseSchema)
+    assert http5.requests[1][2]["json"]["stream"] is True
+
+
+async def test_openai_compat_sse_truncation_and_midstream_error_guards(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify finish_reason=length fails fast and mid-stream SSE errors map cleanly."""
+    url = "http://llama-trunc/v1/chat/completions"
+    http = FakeClientSession()
+    http.add_sse_post(
+        url,
+        [
+            {"choices": [{"delta": {"content": '{"meal_slot":"Lunch"'}}]},
+            {"choices": [{"delta": {}, "finish_reason": "length"}]},
+            "[DONE]",
+        ],
+    )
+    client = OpenAICompatClient(
+        LLMConfig(
+            provider="openai_compatible",
+            base_url="http://llama-trunc/v1",
+            model="qwen4-35b-a3b",
+        ),
+        http.as_aiohttp_session(),
+    )
+    with (
+        caplog.at_level(logging.WARNING),
+        pytest.raises(LLMConnectionError, match="truncated at max_tokens"),
+    ):
+        await client.generate_structured("sys", "usr", ParsedMealResponseSchema)
+    assert any(rec.message == "openai_compat_output_truncated" for rec in caplog.records)
+    assert ("http://llama-trunc/v1", "qwen4-35b-a3b") in _COMPAT_PROFILE_CACHE
+
+    # Non-SSE JSON truncation guard
+    http_json = FakeClientSession()
+    http_json.add_post(
+        url,
+        payload={
+            "choices": [{"finish_reason": "length", "message": {"content": "{}"}}]
+        },
+    )
+    with pytest.raises(LLMConnectionError, match="truncated at max_tokens"):
+        await OpenAICompatClient(
+            LLMConfig(
+                provider="openai_compatible",
+                base_url="http://llama-trunc/v1",
+                model="qwen4-35b-a3b",
+            ),
+            http_json.as_aiohttp_session(),
+        ).generate_structured("sys", "usr", ParsedMealResponseSchema)
+
+    # Mid-stream 503 transient error -> retries and succeeds; mid-stream 400 -> LLMConnectionError
+    url_err = "http://llama-stream-err/v1/chat/completions"
+    http_err = FakeClientSession()
+    http_err.add_sse_post(
+        url_err,
+        [{"error": {"message": "overloaded", "code": 503}}],
+    )
+    http_err.add_sse_post(
+        url_err,
+        [
+            {"choices": [{"delta": {"content": json.dumps(_sample_meal_payload())}}]},
+            {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+            "data: [DONE]\n\n",
+        ],
+    )
+    err_client = OpenAICompatClient(
+        LLMConfig(
+            provider="openai_compatible",
+            base_url="http://llama-stream-err/v1",
+            model="qwen4",
+        ),
+        http_err.as_aiohttp_session(),
+    )
+    err_client._transient_backoff_base_s = 0.0
+    res = await err_client.generate_structured("sys", "usr", ParsedMealResponseSchema)
+    assert res.meal_slot == "Lunch"
+
+    http_400 = FakeClientSession()
+    http_400.add_sse_post(
+        url_err,
+        [{"error": {"message": "bad model", "code": 400}}],
+    )
+    with pytest.raises(LLMConnectionError, match="bad model"):
+        await OpenAICompatClient(
+            LLMConfig(
+                provider="openai_compatible",
+                base_url="http://llama-stream-err/v1",
+                model="qwen4",
+            ),
+            http_400.as_aiohttp_session(),
+        ).generate_structured("sys", "usr", ParsedMealResponseSchema)

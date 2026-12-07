@@ -450,14 +450,14 @@ def _load_all_frontend_modules() -> dict[str, tuple[Path, str, str]]:
 
 def test_frontend_inventory_and_brand_assets() -> None:
     """Verify exact 26-module frontend inventory, absence of legacy today-view.js, and brand assets."""
-    assert VERSION == "0.4.1"
+    assert VERSION == "0.4.2"
     assert FRONTEND_LEGACY_URL_BASE == "/ha_calories_buddy/frontend"
     assert FRONTEND_URL_BASE == f"/ha_calories_buddy/frontend/{VERSION}"
     assert (
         FRONTEND_CARD_URL
         == f"{FRONTEND_URL_BASE}/{FRONTEND_CARD_FILENAME}?v={VERSION}"
     )
-    assert FRONTEND_CARD_URL.endswith("?v=0.4.1")
+    assert FRONTEND_CARD_URL.endswith("?v=0.4.2")
 
     root = Path(FRONTEND_DIR).resolve()
     assert not (root / "views/today-view.js").exists(), (
@@ -725,6 +725,12 @@ def test_frontend_architecture_a11y_css_and_feature_guards() -> None:
     modal_js = modules["components/modal.js"][2]
     assert 'role="dialog"' in modal_js or ('"role"' in modal_js and '"dialog"' in modal_js)
     assert "aria-modal" in modal_js
+    assert "_openModalCount" in modal_js
+    assert 'overflow = "hidden"' in modal_js
+
+    assert entry_js.index("</ha-card>") < entry_js.index('id="toast-host"'), (
+        "#toast-host must live outside </ha-card> to escape container-type fixed positioning trap"
+    )
 
     styles_js = modules["styles.js"][1]
     for css_token in (
@@ -732,6 +738,10 @@ def test_frontend_architecture_a11y_css_and_feature_guards() -> None:
         "@container",
         ":focus-visible",
         "@media (pointer: coarse)",
+        ".toast-host",
+        "flex-direction: column",
+        "90dvh",
+        ".food-source-icon",
     ):
         assert css_token in styles_js, f"Missing CSS guard {css_token!r} in styles.js"
 
@@ -754,6 +764,9 @@ def test_frontend_architecture_a11y_css_and_feature_guards() -> None:
         "export function getUnitOptionsForFood",
         "export function getDefaultUnitAndQty",
         "export function wireTwoTapConfirm",
+        "export function hasKnownUnitGrams",
+        "export function adaptQuantityForUnitSwitch",
+        "export function renderFoodSourceIcon",
         "dataset.armed",
     ):
         assert util_token in utils_js, f"Missing utils token {util_token!r}"
@@ -773,10 +786,14 @@ def test_frontend_architecture_a11y_css_and_feature_guards() -> None:
         "views/recipes-subview.js",
         "views/workouts-subview.js",
         "views/plan-view.js",
+        "views/shopping-view.js",
+        "controllers/diary-controller.js",
     ):
         view_js = modules[view_rel][2]
         assert (
-            "wireTwoTapConfirm" in view_js or "dataset.armed" in view_js
+            "wireTwoTapConfirm" in view_js
+            or "handleTwoTapConfirmClick" in view_js
+            or "dataset.armed" in view_js
         ), f"Missing 2-tap confirm in {view_rel}"
         assert "confirm_delete_btn" in view_js, (
             f"Missing confirm_delete_btn i18n key in {view_rel}"
@@ -981,4 +998,7 @@ def test_frontend_busy_controls_and_mobile_grid_guards() -> None:
     assert re.search(
         r"\.workout-day-cell\s*\{[^}]*min-width:\s*0\s*;", coarse_tail, re.DOTALL
     ), "@media (pointer: coarse) must override min-width: 0 on .workout-day-cell"
+    assert re.search(
+        r"font-size:\s*16px\s*;\s*min-height:\s*44px", coarse_tail, re.DOTALL
+    ), "@media (pointer: coarse) must enforce 16px font / 44px touch targets on inputs"
 

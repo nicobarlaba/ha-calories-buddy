@@ -192,7 +192,7 @@ async def test_signature_lunch_scenario_with_off_and_seed(seeded_db: Database) -
     food_repo = FoodRepository(seeded_db)
     http = FakeClientSession()
     http.add_get(
-        "https://world.openfoodfacts.org/cgi/search.pl",
+        off_mod.OFF_SEARCH_URL_IT,
         payload={
             "products": [
                 {
@@ -250,6 +250,7 @@ async def test_signature_lunch_scenario_with_off_and_seed(seeded_db: Database) -
         language="it",
     )
 
+    assert rice.food_id == "off_8001800001111"
     assert rice.brand == "Scotti"
     assert rice.confidence == ConfidenceLevel.HIGH
     assert rice.macros.kcal == pytest.approx(281.6)
@@ -878,14 +879,22 @@ async def test_search_foods_paginated_parallel_providers_and_batch_barcode_colli
     )
 
     assert max_in_flight == 2
-    assert batch_upsert_calls == 1
-    assert batch_hydrate_calls == 1
+    assert batch_upsert_calls == 0
+    assert batch_hydrate_calls == 0
     assert total == 3
     assert [h.food_id for h in hits] == [
         "existing_bar_owner",
         "off_new_cluster",
         "usda_new_puffs",
     ]
+    assert await food_repo.get_by_id("off_new_cluster") is None
+    assert await food_repo.get_by_id("usda_new_puffs") is None
+
+    materialized = await resolver.materialize_food(
+        "off_new_cluster", person_id="p_nico"
+    )
+    assert materialized is not None and materialized.food_id == "off_new_cluster"
+    assert await food_repo.get_by_id("off_new_cluster") is not None
 
     # Unexpected exception from one provider is logged while healthy provider still succeeds
     class _ExplodingProvider:
@@ -1304,7 +1313,7 @@ async def test_off_sugars_portion_synthesis_multipack_and_category_inference() -
         },
     )
     http.add_get(
-        off_mod.OFF_SEARCH_URL,
+        off_mod.OFF_SEARCH_URL_IT,
         payload={
             "products": [
                 {
@@ -1572,6 +1581,8 @@ async def test_usda_sugars_extraction_and_set_api_key() -> None:
 
     items = await usda.search("mixed", limit=5)
     assert [it.macros_per_100g.sugars_g for it in items] == [10.4, 0.0, 4.7, None]
+    assert items[0].macros_per_100g.carbs_g == pytest.approx(11.4)
+    assert items[0].label_standard == LabelStandard.EU
     assert http.requests[0][2]["params"]["api_key"] == "key_alpha"
 
     bc_item = await usda.lookup_barcode("012345678905")
@@ -1862,3 +1873,210 @@ async def test_resolver_six_level_portions_and_birra_minimal_db(
         assert juice_glass.food_id is None
     finally:
         await db.close()
+
+
+async def test_search_ephemeral_staging_non_starvation_and_expired_fallback(
+    seeded_db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Search never starves external lookup or writes to SQLite until materialized."""
+    food_repo = FoodRepository(seeded_db)
+    for idx in range(6):
+        await food_repo.upsert_global_food(
+            FoodItem(
+                food_id=f"local_biscotto_{idx}",
+                name=f"Biscotti Classici {idx}",
+                normalized_name=normalize_text(f"Biscotti Classici {idx}"),
+                aliases=[f"biscotti {idx}"],
+                category="bakery",
+                preparation_state=PreparationState.READY_TO_EAT,
+                macros_per_100g=Macros(kcal=450, protein_g=7.0, carbs_g=70.0, fat_g=15.0),
+                source=FoodSource.MANUAL,
+                verified=True,
+            )
+        )
+
+    http = FakeClientSession()
+    http.add_get(
+        off_mod.OFF_SEARCH_URL_IT,
+        payload={
+            "products": [
+                {
+                    "code": "8076809512345",
+                    "product_name_it": "Biscotti Mulino Bianco Macine",
+                    "brands": "Mulino Bianco",
+                    "nutriments": {
+                        "energy-kcal_100g": 482,
+                        "proteins_100g": 6.5,
+                        "carbohydrates_100g": 65.0,
+                        "fat_100g": 21.0,
+                    },
+                }
+            ]
+        },
+    )
+    http.add_get(
+        off_mod.OFF_PRODUCT_URL.format(ean="8076809512345"),
+        payload={
+            "status": 1,
+            "product": {
+                "code": "8076809512345",
+                "product_name_it": "Biscotti Mulino Bianco Macine",
+                "brands": "Mulino Bianco",
+                "nutriments": {
+                    "energy-kcal_100g": 482,
+                    "proteins_100g": 6.5,
+                    "carbohydrates_100g": 65.0,
+                    "fat_100g": 21.0,
+                },
+            },
+        },
+    )
+    off = OpenFoodFactsProvider(
+        http.as_aiohttp_session(), rate_limit_rpm=None, backoff_base_s=0.0
+    )
+    resolver = FoodResolver(food_repo, off_provider=off)
+
+    clock = [5000.0]
+    monkeypatch.setattr("custom_components.ha_calories_buddy.core.nutrition.resolver.time.monotonic", lambda: clock[0])
+
+    # Local already has >= limit (4) hits, yet external search still runs via reserved slots.
+    res = await resolver.search_foods_detailed(
+        "biscotti mulino",
+        person_id="p_nico",
+        language="it",
+        include_external=True,
+        limit=4,
+    )
+    assert res.external_searched is True
+    assert res.external_skipped_reason is None
+    assert any(f.food_id == "off_8076809512345" for f in res.foods)
+    assert await food_repo.get_by_id("off_8076809512345") is None
+
+    # After TTL expires (>1800s), materialize_food falls back to barcode lookup for off_<digits>.
+    clock[0] += 1900.0
+    mat = await resolver.materialize_food("off_8076809512345", person_id="p_nico")
+    assert mat is not None and mat.food_id == "off_8076809512345"
+    assert await food_repo.get_by_id("off_8076809512345") is not None
+
+
+async def test_off_it_search_params_and_strict_sanity_rejection() -> None:
+    """Verify IT OFF search parameters and strict macro sanity filtering."""
+    http = FakeClientSession()
+    http.add_get(
+        off_mod.OFF_SEARCH_URL_IT,
+        payload={
+            "products": [
+                {
+                    "code": "800000000001",
+                    "product_name_it": "Prodotto Corrotto Kcal",
+                    "nutriments": {
+                        "energy-kcal_100g": 1800,
+                        "proteins_100g": 10.0,
+                        "carbohydrates_100g": 20.0,
+                        "fat_100g": 5.0,
+                    },
+                },
+                {
+                    "code": "800000000002",
+                    "product_name_it": "Prodotto Corrotto Zero Kcal",
+                    "nutriments": {
+                        "energy-kcal_100g": 0.0,
+                        "proteins_100g": 15.0,
+                        "carbohydrates_100g": 10.0,
+                        "fat_100g": 5.0,
+                    },
+                },
+                {
+                    "code": "800000000003",
+                    "product_name_it": "Prodotto Somma Macro > 105",
+                    "nutriments": {
+                        "energy-kcal_100g": 600,
+                        "proteins_100g": 40.0,
+                        "carbohydrates_100g": 40.0,
+                        "fat_100g": 40.0,
+                    },
+                },
+                {
+                    "code": "800000000004",
+                    "product_name_it": "Biscotto Valido IT",
+                    "product_name_en": "Valid IT Biscuit",
+                    "nutriments": {
+                        "energy-kcal_100g": 450,
+                        "proteins_100g": 7.0,
+                        "carbohydrates_100g": 65.0,
+                        "fat_100g": 18.0,
+                    },
+                },
+            ]
+        },
+    )
+    off = OpenFoodFactsProvider(
+        http.as_aiohttp_session(), rate_limit_rpm=None, backoff_base_s=0.0
+    )
+    hits = await off.search("biscotto", language="it", limit=5)
+    assert len(hits) == 1
+    assert hits[0].food_id == "off_800000000004"
+    assert hits[0].name_it == "Biscotto Valido IT"
+    assert "valid it biscuit" in hits[0].aliases
+
+    url, params = http.requests[0][1], http.requests[0][2]["params"]
+    assert url == off_mod.OFF_SEARCH_URL_IT
+    assert params["lc"] == "it"
+    assert params["cc"] == "it"
+    assert params["sort_by"] == "unique_scans_n"
+    assert params["page_size"] == 15
+
+
+def test_atwater_alcohol_and_beverage_exemption() -> None:
+    """Alcohol macros and unlabelled alcoholic beverages avoid false Atwater warnings."""
+    beer_macros = Macros(kcal=43.0, protein_g=0.5, carbs_g=3.5, fat_g=0.0)
+    assert check_atwater(beer_macros, LabelStandard.EU, is_alcoholic_beverage=False).warning is True
+    assert check_atwater(beer_macros, LabelStandard.EU, alcohol_g=3.8).warning is False
+    assert check_atwater(beer_macros, LabelStandard.EU, is_alcoholic_beverage=True).warning is False
+
+
+async def test_resolver_lookup_barcode_falls_back_to_usda(
+    seeded_db: Database,
+) -> None:
+    """Barcode lookup falls back to USDA when local Vault and OFF miss."""
+    food_repo = FoodRepository(seeded_db)
+    off_http = FakeClientSession()
+    off_http.add_get(
+        off_mod.OFF_PRODUCT_URL.format(ean="012345678905"),
+        payload={"status": 0},
+    )
+    usda_http = FakeClientSession()
+    usda_http.add_get(
+        usda_mod.USDA_SEARCH_URL,
+        payload={
+            "foods": [
+                {
+                    "fdcId": 77701,
+                    "description": "US Trail Mix Bar",
+                    "gtinUpc": "012345678905",
+                    "foodNutrients": [
+                        {"nutrientId": 1008, "value": 410},
+                        {"nutrientId": 1003, "value": 12.0},
+                        {"nutrientId": 1005, "value": 52.0},
+                        {"nutrientId": 1004, "value": 16.0},
+                        {"nutrientId": 1079, "value": 6.0},
+                    ],
+                }
+            ]
+        },
+    )
+    off = OpenFoodFactsProvider(
+        off_http.as_aiohttp_session(), rate_limit_rpm=None, backoff_base_s=0.0
+    )
+    usda = USDAProvider(
+        usda_http.as_aiohttp_session(), api_key="key_bc", backoff_base_s=0.0
+    )
+    resolver = FoodResolver(food_repo, off_provider=off, usda_provider=usda)
+
+    hit = await resolver.lookup_barcode("012345678905", person_id="p_nico")
+    assert hit is not None
+    assert hit.food_id == "usda_77701"
+    assert hit.source == FoodSource.USDA
+    assert hit.macros_per_100g.carbs_g == pytest.approx(46.0)
+    assert hit.label_standard == LabelStandard.EU

@@ -61,7 +61,9 @@ async def async_search_foods(
     person_rt: PersonRuntimeData,
     *,
     query: str = "",
+    brand: str | None = None,
     category: str | None = None,
+    sort: str = "relevance",
     limit: int = 20,
     offset: int = 0,
     include_external: bool = True,
@@ -69,21 +71,25 @@ async def async_search_foods(
     """Search foods across local Vault, person overrides, and optional external providers."""
     safe_limit = max(1, min(100, int(limit)))
     safe_offset = max(0, int(offset))
-    foods, total_count = await runtime.resolver.search_foods_paginated(
+    result = await runtime.resolver.search_foods_detailed(
         query=query,
         person_id=person_rt.person_id,
+        brand=brand,
         category=category,
         language=person_rt.profile.language,
         include_external=include_external,
         limit=safe_limit,
         offset=safe_offset,
+        sort=sort,
     )
     return {
-        "foods": [f.model_dump(mode="json") for f in foods],
-        "total_count": total_count,
+        "foods": [f.model_dump(mode="json") for f in result.foods],
+        "total_count": result.total_count,
         "offset": safe_offset,
         "limit": safe_limit,
-        "has_more": (safe_offset + len(foods)) < total_count,
+        "has_more": (safe_offset + len(result.foods)) < result.total_count,
+        "external_searched": result.external_searched,
+        "external_skipped_reason": result.external_skipped_reason,
     }
 
 
@@ -95,7 +101,9 @@ async def async_lookup_barcode(
 ) -> EffectiveFood | None:
     """Resolve an EAN/UPC barcode from local Vault or OpenFoodFacts/USDA."""
     return await runtime.resolver.lookup_barcode(
-        barcode.strip(), person_id=person_rt.person_id
+        barcode.strip(),
+        person_id=person_rt.person_id,
+        language=person_rt.profile.language,
     )
 
 
@@ -127,7 +135,11 @@ async def async_override_food(
 
     base_food = await runtime.food_repo.get_by_id(clean_food_id)
     if base_food is None:
-        raise ResourceNotFoundError(f"Food not found: {clean_food_id}")
+        materialized = await runtime.resolver.materialize_food(
+            clean_food_id, person_id=person_rt.person_id
+        )
+        if materialized is None:
+            raise ResourceNotFoundError(f"Food not found: {clean_food_id}")
 
     existing = await runtime.food_repo.get_override(
         person_rt.person_id, clean_food_id

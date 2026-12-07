@@ -77,7 +77,7 @@ def build_meal_parse_prompts(
         "Extract every food item consumed, preserving any mentioned brand separately in `brand`, "
         "normalizing units to canonical English codes (g, kg, ml, l, tbsp, tsp, cup, slice, piece, can, bottle, pint, pack, serving), "
         "and accurately setting `preparation_state`:\n"
-        "- 'cooked' if the user says cooked/boiled/grilled/cotto/cotta/cotte/lessate/al vapore\n"
+        "- 'cooked' if the user says cooked/boiled/grilled/roasted/baked/steamed/fried/cotto/cotta/cotti/cotte/bollito/bollita/bollite/lesso/lessa/lessato/lessata/lessati/lessate/grigliato/grigliata/grigliate/grigliati/ai ferri/alla griglia/arrostito/arrostita/arrosto/al forno/al vapore/in padella/sodo/soda/sode/strapazzate/fritto/fritta/fritti/fritte\n"
         "- 'raw' if the user says raw/dry/crudo/cruda/secco/secche\n"
         "- 'ready_to_eat' for oils, yogurt, milk, bread, fruit, nuts, canned drained items if specified\n"
         "- 'unspecified' when preparation state is not explicitly stated.\n"
